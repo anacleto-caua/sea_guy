@@ -1,0 +1,53 @@
+{
+  "total_pages": 1,
+  "total_count": 4,
+  "page": 1,
+  "data": [
+    {
+      "id": "9001",
+      "type": "subtitle",
+      "attributes": {
+        "language": "en",
+        "download_count": 5000,
+        "hearing_impaired": false,
+        "machine_translated": false,
+        "ai_translated": false,
+        "from_trusted": true,
+        "moviehash_match": false,
+        "release": "Some.Show.S01E03.1080p.WEB",
+        "files": [{ "file_id": 111, "cd_number": 1, "file_name": "Some.Show.S01E03.en.srt" }]
+      }
+    },
+    {
+      "id": "9002",
+      "type": "subtitle",
+      "attributes": {
+        "language": "pt-BR",
+        "download_count": 40,
+        "hearing_impaired": false,
+        "machine_translated": false,
+        "ai_translated": false,
+        "from_trusted": false,
+        "moviehash_match": true,
+        "release": "[Grp] Some Show - 03 [1080p]",
+        "files": [{ "file_id": 222, "cd_number": 1, "file_name": "Some Show - 03.srt" }]
+      }
+    },
+    {
+      "id": "9003",
+      "type": "subtitle",
+      "attributes": {
+        "language": "en",
+        "download_count": 90000,
+        "machine_translated": true,
+        "release": "auto",
+        "files": [{ "file_id": 333, "cd_number": 1, "file_name": null }]
+      }
+    },
+    {
+      "id": "9004",
+      "type": "subtitle",
+      "attributes": { "language": "en", "release": "no files", "files": [] }
+    }
+  ]
+}

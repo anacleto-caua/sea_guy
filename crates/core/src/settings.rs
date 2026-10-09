@@ -34,6 +34,8 @@ pub struct Settings {
     pub mpv_path: Option<String>,
     /// Minutes between new-episode checks for followed shows; 0 = off.
     pub follow_interval_min: u32,
+    /// opensubtitles.com consumer API key, for downloading subtitles.
+    pub opensubtitles_api_key: Option<String>,
 }
 
 impl Default for Settings {
@@ -55,6 +57,7 @@ impl Default for Settings {
             auto_import: true,
             mpv_path: None,
             follow_interval_min: 30,
+            opensubtitles_api_key: None,
         }
     }
 }

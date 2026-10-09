@@ -2,6 +2,7 @@
   import { onDestroy } from "svelte";
   import { api, formatTime, type EpisodeRow, type MediaDetail, type NowPlaying } from "./api";
   import FixMatch from "./FixMatch.svelte";
+  import SubsPanel from "./SubsPanel.svelte";
 
   let { id, onback }: { id: number; onback: () => void } = $props();
 
@@ -10,6 +11,7 @@
   let fixing = $state(false);
   let playing = $state<NowPlaying | null>(null);
   let editingLangs = $state(false);
+  let subsFor = $state<number | null>(null);
   let audio = $state("");
   let subs = $state("");
 
@@ -165,9 +167,13 @@
           {e.watched ? "✓ Watched" : "Mark watched"}
         </button>
         {#if e.file_path}
+          <button class="small" onclick={() => (subsFor = subsFor === e.id ? null : e.id)}>Subs</button>
           <button class="small" onclick={() => api.openPath(folderOf(e.file_path!))}>Folder</button>
         {/if}
       </li>
+      {#if subsFor === e.id}
+        <SubsPanel episodeId={e.id} onclose={() => (subsFor = null)} />
+      {/if}
     {/each}
   </ul>
 {/if}

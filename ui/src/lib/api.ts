@@ -15,6 +15,7 @@ export interface Settings {
   auto_import: boolean;
   mpv_path: string | null;
   follow_interval_min: number;
+  opensubtitles_api_key: string | null;
 }
 
 export type MetaSource = "anilist" | "tmdb";
@@ -183,7 +184,22 @@ export const api = {
   addMedia: (source: MetaSource, kind: MediaKind, id: number, follow: boolean) =>
     invoke<number>("add_media", { source, kind, id, follow }),
   checkFollowed: () => invoke<FollowReport[]>("check_followed"),
+  findSubtitles: (episodeId: number) => invoke<SubtitleHit[]>("find_subtitles", { episodeId }),
+  downloadSubtitle: (episodeId: number, fileId: number, language: string) =>
+    invoke<string>("download_subtitle", { episodeId, fileId, language }),
 };
+
+export interface SubtitleHit {
+  file_id: number;
+  language: string;
+  release: string;
+  file_name: string | null;
+  downloads: number;
+  hearing_impaired: boolean;
+  machine_translated: boolean;
+  trusted: boolean;
+  hash_match: boolean;
+}
 
 export interface FollowReport {
   media_id: number;

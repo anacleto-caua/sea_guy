@@ -5,6 +5,7 @@ use sea_core::indexers::SearchResponse;
 use sea_core::library::{ImportResult, MediaDetail, MediaSummary, ScanReport};
 use sea_core::metadata::{MediaKind, MediaMeta, MetaSource};
 use sea_core::player::{find_mpv, NowPlaying};
+use sea_core::subs::SubtitleHit;
 use sea_core::torrent::{DownloadInfo, EngineStatus};
 use sea_core::{net, parser, paths::AppPaths, Core, Settings};
 use serde::Serialize;
@@ -176,6 +177,16 @@ async fn check_followed(core: State<'_, Core>) -> CmdResult<Vec<FollowReport>> {
     core.check_followed().await.map_err(err)
 }
 
+#[tauri::command]
+async fn find_subtitles(core: State<'_, Core>, episode_id: i64) -> CmdResult<Vec<SubtitleHit>> {
+    core.find_subtitles(episode_id).await.map_err(err)
+}
+
+#[tauri::command]
+async fn download_subtitle(core: State<'_, Core>, episode_id: i64, file_id: i64, language: String) -> CmdResult<String> {
+    core.download_subtitle(episode_id, file_id, &language).await.map_err(err)
+}
+
 /// Which mpv would be used, for the Settings page.
 #[tauri::command]
 async fn mpv_location(core: State<'_, Core>) -> CmdResult<Option<String>> {
@@ -237,6 +248,8 @@ fn main() {
             set_followed,
             add_media,
             check_followed,
+            find_subtitles,
+            download_subtitle,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build sea_guy");

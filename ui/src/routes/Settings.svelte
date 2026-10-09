@@ -44,6 +44,7 @@
     s.bind_interface = s.bind_interface?.trim() || null;
     s.tmdb_api_key = s.tmdb_api_key?.trim() || null;
     s.mpv_path = s.mpv_path?.trim() || null;
+    s.opensubtitles_api_key = s.opensubtitles_api_key?.trim() || null;
     try {
       await api.saveSettings($state.snapshot(s));
       status = "Saved";
@@ -162,6 +163,11 @@
     <label>
       <span>TMDB API key <small class="muted">needed for movies</small></span>
       <input bind:value={s.tmdb_api_key} type="password" />
+    </label>
+
+    <label>
+      <span>OpenSubtitles API key <small class="muted">free at opensubtitles.com/consumers · for the "Subs" button</small></span>
+      <input bind:value={s.opensubtitles_api_key} type="password" />
     </label>
 
     <div class="actions">

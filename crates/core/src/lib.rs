@@ -13,6 +13,7 @@ pub mod paths;
 pub mod player;
 pub mod scoring;
 pub mod settings;
+pub mod subs;
 pub mod torrent;
 
 use std::sync::Arc;
@@ -263,6 +264,61 @@ impl Core {
             .execute(&self.db)
             .await?;
         Ok(())
+    }
+
+    /// Search OpenSubtitles for an episode/movie file in the preferred subtitle
+    /// languages (show override or Settings), exact-file matches first.
+    pub async fn find_subtitles(&self, episode_id: i64) -> Result<Vec<subs::SubtitleHit>> {
+        let key = self.opensubtitles_key().await?;
+        type Row = (Option<String>, i64, Option<i64>, String, String, Option<String>);
+        let (file, number, season, title, kind, sub_langs): Row = sqlx::query_as(
+            "SELECT e.file_path, e.number, e.season, m.title, m.kind, m.sub_langs
+             FROM episodes e JOIN media m ON m.id = e.media_id WHERE e.id = ?",
+        )
+        .bind(episode_id)
+        .fetch_optional(&self.db)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("no such episode"))?;
+
+        let langs = match sub_langs.filter(|l| !l.trim().is_empty()) {
+            Some(l) => l.split(',').map(|x| x.trim().to_string()).collect(),
+            None => self.settings().await?.sub_langs,
+        };
+        let movie = kind == "movie";
+        let q = subs::SubQuery {
+            title,
+            season: if movie { None } else { season.and_then(|s| u32::try_from(s).ok()) },
+            episode: if movie { None } else { u32::try_from(number).ok() },
+            moviehash: file.as_deref().and_then(|f| subs::moviehash(std::path::Path::new(f)).ok()),
+            langs,
+        };
+        subs::search(&self.http, &key, &q).await
+    }
+
+    /// Download a subtitle next to the episode's video; returns the saved path.
+    pub async fn download_subtitle(&self, episode_id: i64, file_id: i64, language: &str) -> Result<String> {
+        let key = self.opensubtitles_key().await?;
+        let file: Option<String> = sqlx::query_scalar("SELECT file_path FROM episodes WHERE id = ?")
+            .bind(episode_id)
+            .fetch_optional(&self.db)
+            .await?
+            .flatten();
+        let video = file
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.exists())
+            .ok_or_else(|| anyhow::anyhow!("the video file is missing on disk"))?;
+        let bytes = subs::download(&self.http, &key, file_id).await?;
+        let dst = subs::sub_path(&video, language, "srt");
+        std::fs::write(&dst, bytes)?;
+        Ok(dst.display().to_string())
+    }
+
+    async fn opensubtitles_key(&self) -> Result<String> {
+        self.settings()
+            .await?
+            .opensubtitles_api_key
+            .filter(|k| !k.trim().is_empty())
+            .ok_or_else(|| anyhow::anyhow!("set an OpenSubtitles API key in Settings (free at opensubtitles.com/consumers)"))
     }
 
     async fn tmdb_key(&self) -> Result<String> {

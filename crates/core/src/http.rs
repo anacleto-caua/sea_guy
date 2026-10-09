@@ -56,7 +56,9 @@ impl Http {
         self.fetch_cached(bucket, min_interval, &key, ttl, |c| c.post(url).json(body)).await
     }
 
-    async fn fetch_cached(
+    /// Cached text request with any request shape (headers, method...).
+    /// `cache_key` must not contain secrets you don't want in the local DB.
+    pub async fn fetch_cached(
         &self,
         bucket: &'static str,
         min_interval: Duration,
@@ -75,25 +77,9 @@ impl Http {
             }
         }
 
-        let wait = {
-            let mut slots = self.next_slot.lock().await;
-            let t = Instant::now();
-            let slot = slots.get(bucket).copied().filter(|s| *s > t).unwrap_or(t);
-            slots.insert(bucket, slot + min_interval);
-            slot - t
-        };
-
-        let fetch = async {
-            tokio::time::sleep(wait).await;
-            let resp = build(&self.client).send().await?;
-            let status = resp.status();
-            if !status.is_success() {
-                bail!("{bucket}: HTTP {status}");
-            }
-            Ok(resp.text().await?)
-        };
+        let resp = self.send(bucket, min_interval, build).await?;
         let body = tokio::select! {
-            r = fetch => r?,
+            r = resp.text() => r?,
             _ = self.shutdown.cancelled() => bail!("shutting down"),
         };
 
@@ -104,5 +90,37 @@ impl Http {
             .execute(&self.db)
             .await?;
         Ok(body)
+    }
+
+    /// Uncached, rate-limited, cancellable request; errors on non-2xx
+    /// (including the response body, which APIs use for the reason).
+    pub async fn send(
+        &self,
+        bucket: &'static str,
+        min_interval: Duration,
+        build: impl Fn(&reqwest::Client) -> reqwest::RequestBuilder,
+    ) -> Result<reqwest::Response> {
+        let wait = {
+            let mut slots = self.next_slot.lock().await;
+            let t = Instant::now();
+            let slot = slots.get(bucket).copied().filter(|s| *s > t).unwrap_or(t);
+            slots.insert(bucket, slot + min_interval);
+            slot - t
+        };
+        let fetch = async {
+            tokio::time::sleep(wait).await;
+            let resp = build(&self.client).send().await?;
+            let status = resp.status();
+            if !status.is_success() {
+                let detail = resp.text().await.unwrap_or_default();
+                let detail: String = detail.chars().take(200).collect();
+                bail!("{bucket}: HTTP {status} {detail}");
+            }
+            Ok(resp)
+        };
+        tokio::select! {
+            r = fetch => r,
+            _ = self.shutdown.cancelled() => bail!("shutting down"),
+        }
     }
 }
