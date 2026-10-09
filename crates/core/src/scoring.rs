@@ -16,6 +16,8 @@ pub struct Profile {
     pub preferred_groups: Vec<String>,
     pub blocked_groups: Vec<String>,
     pub min_seeders: u32,
+    /// Hide releases bigger than this (GiB); None = no cap.
+    pub max_size_gb: Option<f32>,
 }
 
 impl Default for Profile {
@@ -27,7 +29,15 @@ impl Default for Profile {
             preferred_groups: Vec::new(),
             blocked_groups: Vec::new(),
             min_seeders: 1,
+            max_size_gb: None,
         }
+    }
+}
+
+impl Profile {
+    /// Defaults for movies: 1080p, and no 60 GB remuxes.
+    pub fn movies() -> Self {
+        Self { max_size_gb: Some(15.0), ..Self::default() }
     }
 }
 
@@ -39,6 +49,11 @@ pub fn score(r: &SearchResult, p: &Profile) -> Option<i32> {
 
     if !group.is_empty() && in_list(&p.blocked_groups) {
         return None;
+    }
+    if let (Some(max), Some(size)) = (p.max_size_gb, r.size_bytes) {
+        if size as f64 > f64::from(max) * 1024.0 * 1024.0 * 1024.0 {
+            return None;
+        }
     }
 
     let mut s = 0;

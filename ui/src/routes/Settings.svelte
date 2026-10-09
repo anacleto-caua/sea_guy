@@ -1,5 +1,6 @@
 <script lang="ts">
   import { api, type AppInfo, type NetInterface, type Settings } from "../lib/api";
+  import TorznabEditor from "../lib/TorznabEditor.svelte";
 
   let s = $state<Settings | null>(null);
   let info = $state<AppInfo | null>(null);
@@ -45,6 +46,8 @@
     s.tmdb_api_key = s.tmdb_api_key?.trim() || null;
     s.mpv_path = s.mpv_path?.trim() || null;
     s.opensubtitles_api_key = s.opensubtitles_api_key?.trim() || null;
+    // An emptied number input binds as null/""; both mean "no cap".
+    if (!s.movie_profile.max_size_gb) s.movie_profile.max_size_gb = null;
     try {
       await api.saveSettings($state.snapshot(s));
       status = "Saved";
@@ -127,6 +130,32 @@
       <input bind:value={blocked} />
     </label>
 
+    <h2>Movies</h2>
+    <div class="row">
+      <label>
+        <span>Movie resolution</span>
+        <select bind:value={s.movie_profile.resolution}>
+          <option value={2160}>2160p</option>
+          <option value={1080}>1080p</option>
+          <option value={720}>720p</option>
+        </select>
+      </label>
+      <label>
+        <span>Max movie size (GiB) <small class="muted">empty = no cap</small></span>
+        <input type="number" min="0" step="0.5" bind:value={s.movie_profile.max_size_gb} />
+      </label>
+    </div>
+    <label class="check">
+      <input type="checkbox" bind:checked={s.movie_profile.prefer_hevc} />
+      <span>Prefer HEVC / x265 for movies</span>
+    </label>
+
+    <h2>Torznab indexers</h2>
+    <p class="muted small">
+      Extra sources for movies and TV (and anime), e.g. from Jackett or Prowlarr. nyaa and AnimeTosho are built in.
+    </p>
+    <TorznabEditor bind:indexers={s.torznab} />
+
     <h2>Network</h2>
     <label>
       <span>VPN kill switch <small class="muted">torrents only run while this adapter is up</small></span>
@@ -190,5 +219,6 @@
   .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
   .actions { display: flex; gap: 12px; align-items: center; margin-top: 12px; }
   .error { color: var(--danger); }
+  .small { font-size: 12px; margin: -4px 0 0; }
   .foot { margin-top: 32px; font-size: 12px; }
 </style>

@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:torznab="http://torznab.com/schemas/2015/feed">
+  <channel>
+    <title>Example Indexer</title>
+    <description>Synthetic Torznab feed for tests</description>
+    <link>http://indexer.example/</link>
+    <item>
+      <title>Some.Movie.2019.1080p.BluRay.x264-GRP</title>
+      <guid>http://indexer.example/details/1</guid>
+      <comments>http://indexer.example/details/1</comments>
+      <link>http://indexer.example/dl/1.torrent</link>
+      <pubDate>Thu, 08 Oct 2026 15:31:02 +0000</pubDate>
+      <size>8589934592</size>
+      <enclosure url="http://indexer.example/dl/1.torrent" length="8589934592" type="application/x-bittorrent"/>
+      <torznab:attr name="category" value="2000"/>
+      <torznab:attr name="seeders" value="250"/>
+      <torznab:attr name="peers" value="270"/>
+      <torznab:attr name="infohash" value="DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD"/>
+    </item>
+    <item>
+      <title>Some.Movie.2019.2160p.UHD.BluRay.REMUX.HEVC-GRP</title>
+      <guid>http://indexer.example/details/2</guid>
+      <link>magnet:?xt=urn:btih:EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE&amp;dn=remux</link>
+      <pubDate>Thu, 08 Oct 2026 16:00:00 +0000</pubDate>
+      <torznab:attr name="size" value="64424509440"/>
+      <torznab:attr name="seeders" value="40"/>
+      <torznab:attr name="leechers" value="3"/>
+    </item>
+  </channel>
+</rss>

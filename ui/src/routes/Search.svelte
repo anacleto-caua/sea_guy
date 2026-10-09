@@ -1,7 +1,16 @@
 <script lang="ts">
-  import { api, formatAge, formatEpisodes, formatSize, type SearchResponse, type SearchResult } from "../lib/api";
+  import {
+    api,
+    formatAge,
+    formatEpisodes,
+    formatSize,
+    type Scope,
+    type SearchResponse,
+    type SearchResult,
+  } from "../lib/api";
 
   let query = $state("");
+  let scope = $state<Scope>("anime");
   let loading = $state(false);
   let resp = $state<SearchResponse | null>(null);
   let error = $state("");
@@ -28,7 +37,7 @@
     loading = true;
     error = "";
     try {
-      resp = await api.search(q);
+      resp = await api.search(q, scope);
     } catch (e) {
       error = String(e);
     } finally {
@@ -47,13 +56,22 @@
 <h1>Search</h1>
 
 <form onsubmit={(e) => { e.preventDefault(); run(); }}>
-  <input bind:value={query} placeholder="Show name, e.g. frieren 1080p" />
+  <select bind:value={scope} title="Movies/TV need a Torznab indexer (Settings)">
+    <option value="anime">Anime</option>
+    <option value="movies">Movies</option>
+    <option value="tv">TV</option>
+    <option value="all">All</option>
+  </select>
+  <input bind:value={query} placeholder={scope === "movies" ? "Movie title, e.g. some movie 2019" : "Show name, e.g. frieren 1080p"} />
   <button class="primary" type="submit" disabled={loading}>{loading ? "Searching…" : "Search"}</button>
 </form>
 
 {#if error}<p class="error">{error}</p>{/if}
 
 {#if resp}
+  {#if scope !== "anime" && resp.results.length === 0 && resp.errors.length === 0}
+    <p class="warn">No movie/TV sources yet: add a Torznab indexer (Jackett, Prowlarr…) in Settings.</p>
+  {/if}
   {#each resp.errors as e}
     <p class="warn">{e.indexer} unavailable: {e.message}</p>
   {/each}
@@ -84,7 +102,7 @@
         <div class="stats">
           <span class="seeds" title="seeders / leechers">▲ {r.seeders ?? "?"} <span class="muted">▼ {r.leechers ?? "?"}</span></span>
           <span class="muted">{formatSize(r.size_bytes)}</span>
-          <span class="muted">{formatAge(r.published)} · {r.indexer}</span>
+          <span class="muted">{formatAge(r.published)} · {r.indexer_name}</span>
         </div>
         <div class="actions">
           {#if grabbing[key(r)] === "added"}

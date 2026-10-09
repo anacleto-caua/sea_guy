@@ -4,6 +4,7 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
+use crate::indexers::TorznabIndexer;
 use crate::scoring::Profile;
 
 const KEY: &str = "app";
@@ -36,6 +37,10 @@ pub struct Settings {
     pub follow_interval_min: u32,
     /// opensubtitles.com consumer API key, for downloading subtitles.
     pub opensubtitles_api_key: Option<String>,
+    /// Release preferences for movie searches (TV/anime use `profile`).
+    pub movie_profile: Profile,
+    /// Extra Torznab indexers (Jackett, Prowlarr, ...).
+    pub torznab: Vec<TorznabIndexer>,
 }
 
 impl Default for Settings {
@@ -58,6 +63,8 @@ impl Default for Settings {
             mpv_path: None,
             follow_interval_min: 30,
             opensubtitles_api_key: None,
+            movie_profile: Profile::movies(),
+            torznab: Vec::new(),
         }
     }
 }

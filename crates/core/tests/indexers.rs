@@ -67,7 +67,7 @@ fn nyaa_sizes() {
 async fn live_search() {
     let dir = std::env::temp_dir().join(format!("sea_core_live_{}", std::process::id()));
     let core = sea_core::Core::start(sea_core::paths::AppPaths::at(&dir)).await.unwrap();
-    let resp = core.search("frieren 1080p").await.unwrap();
+    let resp = core.search("frieren 1080p", sea_core::indexers::Scope::Anime).await.unwrap();
     for e in &resp.errors {
         eprintln!("indexer error: {:?}: {}", e.indexer, e.message);
     }

@@ -329,9 +329,16 @@ impl Core {
             .ok_or_else(|| anyhow::anyhow!("set a TMDB API key in Settings to search movies"))
     }
 
-    pub async fn search(&self, query: &str) -> Result<indexers::SearchResponse> {
-        let profile = self.settings().await?.profile;
-        Ok(indexers::search(&self.http, query, &profile).await)
+    /// Movie searches rank with the movie profile; everything else with the main one.
+    pub async fn search(&self, query: &str, scope: indexers::Scope) -> Result<indexers::SearchResponse> {
+        let s = self.settings().await?;
+        let profile = if scope == indexers::Scope::Movies { &s.movie_profile } else { &s.profile };
+        Ok(indexers::search(&self.http, query, profile, scope, &s.torznab).await)
+    }
+
+    /// Check a Torznab indexer's URL and key.
+    pub async fn test_torznab(&self, ix: &indexers::TorznabIndexer) -> Result<()> {
+        indexers::torznab::test(&self.http, ix).await
     }
 
     /// Start downloading a release and remember it for library import.
@@ -418,16 +425,18 @@ async fn record_download(
 
 /// Search every followed show and download missing episodes.
 async fn run_follow_checks(db: &SqlitePool, http: &http::Http, torrents: &TorrentEngine) -> Result<Vec<automation::FollowReport>> {
-    let profile = Settings::load(db).await?.profile;
-    type Row = (i64, String, String, Option<i64>, Option<String>);
+    let settings = Settings::load(db).await?;
+    let profile = settings.profile;
+    type Row = (i64, String, String, Option<i64>, Option<String>, String);
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT id, title, alt_titles, total_episodes, status FROM media WHERE followed = 1 AND kind != 'movie'",
+        "SELECT id, title, alt_titles, total_episodes, status, kind FROM media WHERE followed = 1 AND kind != 'movie'",
     )
     .fetch_all(db)
     .await?;
 
     let mut reports = Vec::new();
-    for (media_id, title, alt, total, status) in rows {
+    for (media_id, title, alt, total, status, kind) in rows {
+        let scope = if kind == "series" { indexers::Scope::Tv } else { indexers::Scope::Anime };
         let mut titles = vec![title.clone()];
         titles.extend(serde_json::from_str::<Vec<String>>(&alt).unwrap_or_default());
         let target = automation::FollowTarget {
@@ -450,7 +459,7 @@ async fn run_follow_checks(db: &SqlitePool, http: &http::Http, torrents: &Torren
         .filter_map(|n| u32::try_from(n).ok())
         .collect();
 
-        let resp = indexers::search(http, &title, &profile).await;
+        let resp = indexers::search(http, &title, &profile, scope, &settings.torznab).await;
         if resp.results.is_empty() && !resp.errors.is_empty() {
             report.error = Some(resp.errors.iter().map(|e| e.message.clone()).collect::<Vec<_>>().join("; "));
         }

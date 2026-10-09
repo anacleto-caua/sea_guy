@@ -120,7 +120,8 @@ async fn live_dry_run() {
     let Ok(title) = std::env::var("SEA_FOLLOW") else { return };
     let dir = std::env::temp_dir().join(format!("sea_follow_live_{}", std::process::id()));
     let core = sea_core::Core::start(sea_core::paths::AppPaths::at(&dir)).await.unwrap();
-    let resp = sea_core::indexers::search(&core.http, &title, &Profile::default()).await;
+    let resp =
+        sea_core::indexers::search(&core.http, &title, &Profile::default(), sea_core::indexers::Scope::Anime, &[]).await;
     let target = FollowTarget { media_id: 0, titles: vec![title.clone()], total_episodes: None, finished: false };
     let grabs = pick_grabs(&target, &resp.results, &HashSet::new(), &Profile::default());
     eprintln!("{} results, would grab {}:", resp.results.len(), grabs.len());

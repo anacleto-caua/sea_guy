@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use sea_core::automation::FollowReport;
-use sea_core::indexers::SearchResponse;
+use sea_core::indexers::{Scope, SearchResponse, TorznabIndexer};
 use sea_core::library::{ImportResult, MediaDetail, MediaSummary, ScanReport};
 use sea_core::metadata::{MediaKind, MediaMeta, MetaSource};
 use sea_core::player::{find_mpv, NowPlaying};
@@ -49,8 +49,13 @@ fn parse_release(name: String) -> parser::Release {
 }
 
 #[tauri::command]
-async fn search(core: State<'_, Core>, query: String) -> CmdResult<SearchResponse> {
-    core.search(&query).await.map_err(err)
+async fn search(core: State<'_, Core>, query: String, scope: Option<Scope>) -> CmdResult<SearchResponse> {
+    core.search(&query, scope.unwrap_or_default()).await.map_err(err)
+}
+
+#[tauri::command]
+async fn test_torznab(core: State<'_, Core>, indexer: TorznabIndexer) -> CmdResult<()> {
+    core.test_torznab(&indexer).await.map_err(err)
 }
 
 #[tauri::command]
@@ -248,6 +253,7 @@ fn main() {
             set_followed,
             add_media,
             check_followed,
+            test_torznab,
             find_subtitles,
             download_subtitle,
         ])

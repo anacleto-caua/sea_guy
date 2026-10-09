@@ -16,6 +16,8 @@ export interface Settings {
   mpv_path: string | null;
   follow_interval_min: number;
   opensubtitles_api_key: string | null;
+  movie_profile: Profile;
+  torznab: TorznabIndexer[];
 }
 
 export type MetaSource = "anilist" | "tmdb";
@@ -98,12 +100,26 @@ export interface Profile {
   preferred_groups: string[];
   blocked_groups: string[];
   min_seeders: number;
+  max_size_gb: number | null;
 }
 
-export type IndexerId = "nyaa" | "animetosho";
+export type IndexerId = "nyaa" | "animetosho" | "torznab";
+export type Scope = "anime" | "movies" | "tv" | "all";
+
+// Mirrors sea_core::indexers::TorznabIndexer.
+export interface TorznabIndexer {
+  name: string;
+  url: string;
+  api_key: string;
+  enabled: boolean;
+  movie_categories: number[];
+  tv_categories: number[];
+  anime_categories: number[];
+}
 
 export interface SearchResult {
   indexer: IndexerId;
+  indexer_name: string;
   title: string;
   info_hash: string | null;
   magnet: string | null;
@@ -119,7 +135,7 @@ export interface SearchResult {
 
 export interface SearchResponse {
   results: SearchResult[];
-  errors: { indexer: IndexerId; message: string }[];
+  errors: { indexer: string; message: string }[];
 }
 
 export type Episodes = { single: number } | { range: [number, number] };
@@ -153,7 +169,8 @@ export const api = {
   getSettings: () => invoke<Settings>("get_settings"),
   saveSettings: (settings: Settings) => invoke<void>("save_settings", { settings }),
   parseRelease: (name: string) => invoke<Release>("parse_release", { name }),
-  search: (query: string) => invoke<SearchResponse>("search", { query }),
+  search: (query: string, scope: Scope) => invoke<SearchResponse>("search", { query, scope }),
+  testTorznab: (indexer: TorznabIndexer) => invoke<void>("test_torznab", { indexer }),
   download: (releaseName: string, magnet: string) =>
     invoke<DownloadInfo>("download", { releaseName, magnet }),
   listDownloads: () => invoke<DownloadInfo[]>("list_downloads"),

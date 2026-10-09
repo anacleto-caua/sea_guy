@@ -3,6 +3,7 @@
 
 pub mod animetosho;
 pub mod nyaa;
+pub mod torznab;
 
 use std::collections::HashMap;
 
@@ -11,21 +12,49 @@ use serde::{Deserialize, Serialize};
 use crate::http::Http;
 use crate::parser::{self, Release};
 use crate::scoring::{self, Profile};
+pub use torznab::TorznabIndexer;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum IndexerId {
     Nyaa,
     AnimeTosho,
+    Torznab,
 }
 
 impl IndexerId {
-    pub const ALL: [IndexerId; 2] = [IndexerId::Nyaa, IndexerId::AnimeTosho];
+    fn default_name(self) -> &'static str {
+        match self {
+            IndexerId::Nyaa => "nyaa",
+            IndexerId::AnimeTosho => "animetosho",
+            IndexerId::Torznab => "torznab",
+        }
+    }
+}
+
+/// What kind of content a search is for; picks indexers and categories.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Scope {
+    #[default]
+    Anime,
+    Movies,
+    Tv,
+    All,
+}
+
+impl Scope {
+    /// nyaa/AnimeTosho are anime trackers; skip them for movie/TV searches.
+    fn uses_anime_sites(self) -> bool {
+        matches!(self, Scope::Anime | Scope::All)
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SearchResult {
     pub indexer: IndexerId,
+    /// Display name of the source ("nyaa", or a Torznab indexer's name).
+    pub indexer_name: String,
     pub title: String,
     /// Lowercase hex v1 info hash, used to dedupe across indexers.
     pub info_hash: Option<String>,
@@ -46,6 +75,7 @@ impl SearchResult {
         let release = parser::parse(&title);
         Self {
             indexer,
+            indexer_name: indexer.default_name().to_string(),
             title,
             info_hash: None,
             magnet: None,
@@ -63,7 +93,7 @@ impl SearchResult {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct IndexerError {
-    pub indexer: IndexerId,
+    pub indexer: String,
     pub message: String,
 }
 
@@ -73,15 +103,19 @@ pub struct SearchResponse {
     pub errors: Vec<IndexerError>,
 }
 
-/// Query all indexers concurrently; one failing source doesn't fail the search.
-pub async fn search(http: &Http, query: &str, profile: &Profile) -> SearchResponse {
-    let fetches = IndexerId::ALL.map(|id| async move {
-        let r = match id {
-            IndexerId::Nyaa => nyaa::search(http, query).await,
-            IndexerId::AnimeTosho => animetosho::search(http, query).await,
-        };
-        (id, r)
-    });
+/// Query every relevant indexer concurrently; one failing source doesn't
+/// fail the search. `torznab` are the user's extra indexers (disabled ones skipped).
+pub async fn search(http: &Http, query: &str, profile: &Profile, scope: Scope, torznab: &[TorznabIndexer]) -> SearchResponse {
+    type Fetch<'a> = futures::future::BoxFuture<'a, (String, anyhow::Result<Vec<SearchResult>>)>;
+    let mut fetches: Vec<Fetch> = Vec::new();
+    if scope.uses_anime_sites() {
+        fetches.push(Box::pin(async move { ("nyaa".to_string(), nyaa::search(http, query).await) }));
+        fetches.push(Box::pin(async move { ("animetosho".to_string(), animetosho::search(http, query).await) }));
+    }
+    for ix in torznab.iter().filter(|i| i.enabled) {
+        let cats = ix.categories_for(scope);
+        fetches.push(Box::pin(async move { (ix.name.clone(), torznab::search(http, ix, query, &cats).await) }));
+    }
 
     let mut resp = SearchResponse::default();
     let mut lists = Vec::new();
