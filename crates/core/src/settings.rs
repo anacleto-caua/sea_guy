@@ -4,7 +4,7 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
-use crate::indexers::TorznabIndexer;
+use crate::indexers::{IndexerId, Sources, TorznabIndexer};
 use crate::scoring::Profile;
 
 const KEY: &str = "app";
@@ -41,6 +41,14 @@ pub struct Settings {
     pub movie_profile: Profile,
     /// Extra Torznab indexers (Jackett, Prowlarr, ...).
     pub torznab: Vec<TorznabIndexer>,
+    /// Built-in sources the user switched off.
+    pub disabled_indexers: Vec<IndexerId>,
+}
+
+impl Settings {
+    pub fn sources(&self) -> Sources<'_> {
+        Sources { disabled: &self.disabled_indexers, torznab: &self.torznab }
+    }
 }
 
 impl Default for Settings {
@@ -65,6 +73,7 @@ impl Default for Settings {
             opensubtitles_api_key: None,
             movie_profile: Profile::movies(),
             torznab: Vec::new(),
+            disabled_indexers: Vec::new(),
         }
     }
 }

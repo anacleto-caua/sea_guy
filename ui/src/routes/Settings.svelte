@@ -1,11 +1,21 @@
 <script lang="ts">
-  import { api, type AppInfo, type NetInterface, type Settings } from "../lib/api";
+  import { api, type AppInfo, type IndexerId, type NetInterface, type Settings } from "../lib/api";
   import TorznabEditor from "../lib/TorznabEditor.svelte";
 
   let s = $state<Settings | null>(null);
   let info = $state<AppInfo | null>(null);
   let interfaces = $state<NetInterface[]>([]);
   let mpvFound = $state<string | null>(null);
+
+  const builtins: { id: IndexerId; name: string; covers: string }[] = [
+    { id: "nyaa", name: "nyaa", covers: "anime" },
+    { id: "animetosho", name: "AnimeTosho", covers: "anime, nyaa mirror" },
+    { id: "yts", name: "YTS", covers: "movies, small encodes" },
+    { id: "apibay", name: "The Pirate Bay", covers: "movies, TV" },
+    { id: "knaben", name: "Knaben", covers: "meta-search: movies, TV, anime" },
+    { id: "bitsearch", name: "BitSearch", covers: "movies, TV" },
+    { id: "torrentscsv", name: "Torrents-CSV", covers: "movies, TV" },
+  ];
   let status = $state("");
   let error = $state("");
 
@@ -150,6 +160,24 @@
       <span>Prefer HEVC / x265 for movies</span>
     </label>
 
+    <h2>Sources</h2>
+    <div class="sources">
+      {#each builtins as b}
+        <label class="check">
+          <input
+            type="checkbox"
+            checked={!s.disabled_indexers.includes(b.id)}
+            onchange={(e) => {
+              s!.disabled_indexers = e.currentTarget.checked
+                ? s!.disabled_indexers.filter((x) => x !== b.id)
+                : [...s!.disabled_indexers, b.id];
+            }}
+          />
+          <span><b>{b.name}</b> <small class="muted">{b.covers}</small></span>
+        </label>
+      {/each}
+    </div>
+
     <h2>Torznab indexers</h2>
     <p class="muted small">
       Extra sources for movies and TV (and anime), e.g. from Jackett or Prowlarr. nyaa and AnimeTosho are built in.
@@ -220,5 +248,6 @@
   .actions { display: flex; gap: 12px; align-items: center; margin-top: 12px; }
   .error { color: var(--danger); }
   .small { font-size: 12px; margin: -4px 0 0; }
+  .sources { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 16px; }
   .foot { margin-top: 32px; font-size: 12px; }
 </style>

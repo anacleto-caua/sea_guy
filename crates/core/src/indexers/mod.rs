@@ -3,6 +3,7 @@
 
 pub mod animetosho;
 pub mod nyaa;
+pub mod public;
 pub mod torznab;
 
 use std::collections::HashMap;
@@ -19,15 +20,50 @@ pub use torznab::TorznabIndexer;
 pub enum IndexerId {
     Nyaa,
     AnimeTosho,
+    Yts,
+    Apibay,
+    Knaben,
+    BitSearch,
+    TorrentsCsv,
     Torznab,
 }
 
 impl IndexerId {
-    fn default_name(self) -> &'static str {
+    /// Built-in sources (everything except user-configured Torznab).
+    pub const BUILTIN: [IndexerId; 7] = [
+        IndexerId::Nyaa,
+        IndexerId::AnimeTosho,
+        IndexerId::Yts,
+        IndexerId::Apibay,
+        IndexerId::Knaben,
+        IndexerId::BitSearch,
+        IndexerId::TorrentsCsv,
+    ];
+
+    pub fn default_name(self) -> &'static str {
         match self {
             IndexerId::Nyaa => "nyaa",
             IndexerId::AnimeTosho => "animetosho",
+            IndexerId::Yts => "yts",
+            IndexerId::Apibay => "piratebay",
+            IndexerId::Knaben => "knaben",
+            IndexerId::BitSearch => "bitsearch",
+            IndexerId::TorrentsCsv => "torrents-csv",
             IndexerId::Torznab => "torznab",
+        }
+    }
+
+    /// Which scopes a built-in source is searched for. Anime trackers stay out
+    /// of movie/TV searches; movie-only YTS stays out of anime/TV.
+    pub fn serves(self, scope: Scope) -> bool {
+        use IndexerId::*;
+        match (self, scope) {
+            (_, Scope::All) => true,
+            (Nyaa | AnimeTosho, s) => s == Scope::Anime,
+            (Yts, s) => s == Scope::Movies,
+            (Knaben, _) => true,
+            (Apibay | BitSearch | TorrentsCsv, s) => s != Scope::Anime,
+            (Torznab, _) => true,
         }
     }
 }
@@ -41,13 +77,6 @@ pub enum Scope {
     Movies,
     Tv,
     All,
-}
-
-impl Scope {
-    /// nyaa/AnimeTosho are anime trackers; skip them for movie/TV searches.
-    fn uses_anime_sites(self) -> bool {
-        matches!(self, Scope::Anime | Scope::All)
-    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -103,16 +132,43 @@ pub struct SearchResponse {
     pub errors: Vec<IndexerError>,
 }
 
+/// Which sources a search uses: built-ins minus the disabled ones, plus Torznab.
+#[derive(Debug, Clone, Copy)]
+pub struct Sources<'a> {
+    pub disabled: &'a [IndexerId],
+    pub torznab: &'a [TorznabIndexer],
+}
+
+impl Sources<'_> {
+    /// Every built-in on, no Torznab.
+    pub const BUILTIN: Sources<'static> = Sources { disabled: &[], torznab: &[] };
+}
+
 /// Query every relevant indexer concurrently; one failing source doesn't
-/// fail the search. `torznab` are the user's extra indexers (disabled ones skipped).
-pub async fn search(http: &Http, query: &str, profile: &Profile, scope: Scope, torznab: &[TorznabIndexer]) -> SearchResponse {
+/// fail the search.
+pub async fn search(http: &Http, query: &str, profile: &Profile, scope: Scope, sources: Sources<'_>) -> SearchResponse {
     type Fetch<'a> = futures::future::BoxFuture<'a, (String, anyhow::Result<Vec<SearchResult>>)>;
     let mut fetches: Vec<Fetch> = Vec::new();
-    if scope.uses_anime_sites() {
-        fetches.push(Box::pin(async move { ("nyaa".to_string(), nyaa::search(http, query).await) }));
-        fetches.push(Box::pin(async move { ("animetosho".to_string(), animetosho::search(http, query).await) }));
+    for id in IndexerId::BUILTIN {
+        if !id.serves(scope) || sources.disabled.contains(&id) {
+            continue;
+        }
+        let name = id.default_name().to_string();
+        fetches.push(Box::pin(async move {
+            let r = match id {
+                IndexerId::Nyaa => nyaa::search(http, query).await,
+                IndexerId::AnimeTosho => animetosho::search(http, query).await,
+                IndexerId::Yts => public::yts(http, query).await,
+                IndexerId::Apibay => public::apibay(http, query, scope).await,
+                IndexerId::Knaben => public::knaben(http, query, scope).await,
+                IndexerId::BitSearch => public::bitsearch(http, query).await,
+                IndexerId::TorrentsCsv => public::torrents_csv(http, query).await,
+                IndexerId::Torznab => unreachable!("not a built-in"),
+            };
+            (name, r)
+        }));
     }
-    for ix in torznab.iter().filter(|i| i.enabled) {
+    for ix in sources.torznab.iter().filter(|i| i.enabled) {
         let cats = ix.categories_for(scope);
         fetches.push(Box::pin(async move { (ix.name.clone(), torznab::search(http, ix, query, &cats).await) }));
     }

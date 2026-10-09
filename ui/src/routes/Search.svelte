@@ -56,7 +56,7 @@
 <h1>Search</h1>
 
 <form onsubmit={(e) => { e.preventDefault(); run(); }}>
-  <select bind:value={scope} title="Movies/TV need a Torznab indexer (Settings)">
+  <select bind:value={scope} title="Which sources to search (Settings → Sources)">
     <option value="anime">Anime</option>
     <option value="movies">Movies</option>
     <option value="tv">TV</option>
@@ -69,9 +69,6 @@
 {#if error}<p class="error">{error}</p>{/if}
 
 {#if resp}
-  {#if scope !== "anime" && resp.results.length === 0 && resp.errors.length === 0}
-    <p class="warn">No movie/TV sources yet: add a Torznab indexer (Jackett, Prowlarr…) in Settings.</p>
-  {/if}
   {#each resp.errors as e}
     <p class="warn">{e.indexer} unavailable: {e.message}</p>
   {/each}

@@ -18,6 +18,7 @@ export interface Settings {
   opensubtitles_api_key: string | null;
   movie_profile: Profile;
   torznab: TorznabIndexer[];
+  disabled_indexers: IndexerId[];
 }
 
 export type MetaSource = "anilist" | "tmdb";
@@ -103,7 +104,15 @@ export interface Profile {
   max_size_gb: number | null;
 }
 
-export type IndexerId = "nyaa" | "animetosho" | "torznab";
+export type IndexerId =
+  | "nyaa"
+  | "animetosho"
+  | "yts"
+  | "apibay"
+  | "knaben"
+  | "bitsearch"
+  | "torrentscsv"
+  | "torznab";
 export type Scope = "anime" | "movies" | "tv" | "all";
 
 // Mirrors sea_core::indexers::TorznabIndexer.

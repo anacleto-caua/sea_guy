@@ -350,7 +350,7 @@ impl Core {
     pub async fn search(&self, query: &str, scope: indexers::Scope) -> Result<indexers::SearchResponse> {
         let s = self.settings().await?;
         let profile = if scope == indexers::Scope::Movies { &s.movie_profile } else { &s.profile };
-        Ok(indexers::search(&self.http, query, profile, scope, &s.torznab).await)
+        Ok(indexers::search(&self.http, query, profile, scope, s.sources()).await)
     }
 
     /// Check a Torznab indexer's URL and key.
@@ -443,7 +443,7 @@ async fn record_download(
 /// Search every followed show and download missing episodes.
 async fn run_follow_checks(db: &SqlitePool, http: &http::Http, torrents: &TorrentEngine) -> Result<Vec<automation::FollowReport>> {
     let settings = Settings::load(db).await?;
-    let profile = settings.profile;
+    let profile = settings.profile.clone();
     type Row = (i64, String, String, Option<i64>, Option<String>, String);
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT id, title, alt_titles, total_episodes, status, kind FROM media WHERE followed = 1 AND kind != 'movie'",
@@ -476,7 +476,7 @@ async fn run_follow_checks(db: &SqlitePool, http: &http::Http, torrents: &Torren
         .filter_map(|n| u32::try_from(n).ok())
         .collect();
 
-        let resp = indexers::search(http, &title, &profile, scope, &settings.torznab).await;
+        let resp = indexers::search(http, &title, &profile, scope, settings.sources()).await;
         if resp.results.is_empty() && !resp.errors.is_empty() {
             report.error = Some(resp.errors.iter().map(|e| e.message.clone()).collect::<Vec<_>>().join("; "));
         }
