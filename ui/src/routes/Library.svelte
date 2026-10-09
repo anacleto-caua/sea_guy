@@ -58,12 +58,13 @@
     items.filter((m) => {
       if (filter === "anime" && m.kind === "movie") return false;
       if (filter === "movie" && m.kind !== "movie") return false;
-      if (filter === "later" && !m.watchlist) return false;
+      // Watch later entries live only under their own filter.
+      if ((filter === "later") !== m.watchlist) return false;
       if (filter === "unmatched" && m.matched) return false;
       return !query || m.title.toLowerCase().includes(query.toLowerCase());
     }),
   );
-  const unmatchedCount = $derived(items.filter((m) => !m.matched).length);
+  const unmatchedCount = $derived(items.filter((m) => !m.matched && !m.watchlist).length);
   const laterCount = $derived(items.filter((m) => m.watchlist).length);
   const filters = $derived([
     ["all", "All"],
