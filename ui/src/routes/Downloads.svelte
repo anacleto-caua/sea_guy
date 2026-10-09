@@ -18,6 +18,24 @@
   let session = $state<SessionInfo | null>(null);
   let error = $state("");
   let confirming = $state<string | null>(null);
+  /** Right-click menu; `sure` once "Move to later" was picked (it deletes files). */
+  let menu = $state<{ x: number; y: number; d: DownloadView; sure: boolean } | null>(null);
+  let notice = $state("");
+
+  function openMenu(e: MouseEvent, d: DownloadView) {
+    e.preventDefault();
+    // Keep it on screen near the right/bottom edges.
+    menu = { x: Math.min(e.clientX, window.innerWidth - 300), y: Math.min(e.clientY, window.innerHeight - 140), d, sure: false };
+  }
+
+  async function moveToLater(d: DownloadView) {
+    menu = null;
+    notice = "";
+    await act(async () => {
+      await api.moveToLater(d.info_hash);
+      notice = `${d.name} moved to Watch later.`;
+    });
+  }
 
   async function refresh() {
     try {
@@ -81,7 +99,10 @@
   </div>
 {/if}
 
+<svelte:window onclick={() => (menu = null)} onkeydown={(e) => e.key === "Escape" && (menu = null)} onblur={() => (menu = null)} />
+
 {#if error}<p class="error">{error}</p>{/if}
+{#if notice}<p class="ok">{notice}</p>{/if}
 
 {#if downloads.length === 0}
   <p class="muted">Nothing here yet. Use Search and press Download.</p>
@@ -89,7 +110,7 @@
 
 <ul>
   {#each downloads as d (d.info_hash)}
-    <li>
+    <li oncontextmenu={(e) => openMenu(e, d)}>
       <div class="top">
         <div class="name" title={d.name}>{d.name}</div>
         <span class="state {d.state}">{d.state}</span>
@@ -136,6 +157,22 @@
   {/each}
 </ul>
 
+{#if menu}
+  {@const m = menu}
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <div class="menu" role="menu" tabindex="-1" style="left: {m.x}px; top: {m.y}px" onclick={(e) => e.stopPropagation()}>
+    {#if m.sure}
+      <p>Delete this download's files (and its library copies) and keep it in Watch later?</p>
+      <div class="menu-actions">
+        <button class="danger" onclick={() => moveToLater(m.d)}>Move to later</button>
+        <button onclick={() => (menu = null)}>Cancel</button>
+      </div>
+    {:else}
+      <button role="menuitem" onclick={() => (m.sure = true)}>☆ Move to later</button>
+    {/if}
+  </div>
+{/if}
+
 <style>
   .head { display: flex; justify-content: space-between; align-items: center; max-width: 900px; margin-bottom: 8px; }
   .head h1 { margin: 0; }
@@ -173,4 +210,20 @@
   .danger { border-color: var(--danger); color: var(--danger); }
   .error { color: var(--danger); }
   .small { font-size: 12px; margin-top: 6px; }
+
+  .menu {
+    position: fixed;
+    z-index: 10;
+    min-width: 180px;
+    max-width: 290px;
+    padding: 6px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    box-shadow: 0 6px 20px rgb(0 0 0 / 0.35);
+  }
+  .menu > button { display: block; width: 100%; text-align: left; border: none; background: none; }
+  .menu > button:hover { background: var(--panel-2); }
+  .menu p { margin: 4px 6px 8px; font-size: 13px; }
+  .menu-actions { display: flex; gap: 6px; justify-content: flex-end; }
 </style>

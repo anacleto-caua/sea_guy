@@ -224,6 +224,7 @@ export const api = {
   engineStatus: () => invoke<EngineStatus>("engine_status"),
   pauseDownload: (infoHash: string) => invoke<void>("pause_download", { infoHash }),
   resumeDownload: (infoHash: string) => invoke<void>("resume_download", { infoHash }),
+  moveToLater: (infoHash: string) => invoke<number>("move_to_later", { infoHash }),
   removeDownload: (infoHash: string, deleteFiles: boolean) =>
     invoke<void>("remove_download", { infoHash, deleteFiles }),
   listInterfaces: () => invoke<NetInterface[]>("list_interfaces"),

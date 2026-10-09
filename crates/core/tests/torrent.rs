@@ -71,6 +71,29 @@ async fn runs_without_interface_and_stops() {
     engine.shutdown().await;
 }
 
+#[tokio::test]
+async fn starts_fresh_when_session_list_is_unreadable() {
+    let token = CancellationToken::new();
+    let c = cfg("broken", None);
+    // What a kill mid-write leaves behind.
+    std::fs::create_dir_all(&c.state_dir).unwrap();
+    std::fs::write(c.state_dir.join("session.json"), b"").unwrap();
+    let state_dir = c.state_dir.clone();
+
+    let engine = TorrentEngine::start(c, token.clone());
+    let status = wait_for(&engine, |s| *s == EngineStatus::Running).await;
+    assert_eq!(status, EngineStatus::Running);
+    assert!(engine.take_reset().await, "the caller is told to re-add downloads");
+    assert!(!engine.take_reset().await, "only once");
+    let kept = std::fs::read_dir(&state_dir).unwrap().filter_map(|e| e.ok()).any(|e| {
+        e.file_name().to_string_lossy().starts_with("session.json.broken-")
+    });
+    assert!(kept, "the broken file is kept aside, not deleted");
+
+    token.cancel();
+    engine.shutdown().await;
+}
+
 /// Downloads a few seconds of Big Buck Bunny (CC-BY, Blender Foundation).
 /// `cargo test -p sea_core --test torrent -- --ignored --nocapture`
 #[tokio::test]

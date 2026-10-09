@@ -22,6 +22,7 @@ urlencoding.workspace = true
 futures.workspace = true
 librqbit.workspace = true
 if-addrs.workspace = true
+same-file.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }

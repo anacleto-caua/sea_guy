@@ -915,6 +915,61 @@ fn link_sidecars(video: &Path, dst_dir: &Path, dst_stem: &str) -> Result<()> {
     Ok(())
 }
 
+/// Library files an import made from a download's files: hardlinks of them,
+/// or (cross-volume imports) same-size copies with the same extension. Only
+/// `videos` and their same-stem sidecars are candidates, so files the user
+/// put there themselves are never picked.
+pub fn imported_copies(content: &Path, videos: &[PathBuf]) -> Vec<PathBuf> {
+    let mut sources = Vec::new();
+    let mut stack = vec![content.to_path_buf()];
+    while let Some(p) = stack.pop() {
+        if p.is_dir() {
+            stack.extend(read_dir_sorted(&p));
+        } else if let Ok(m) = std::fs::metadata(&p) {
+            sources.push((p, m.len()));
+        }
+    }
+    let ext = |p: &Path| p.extension().map(|e| e.to_string_lossy().to_lowercase());
+    let from_download = |f: &Path| {
+        let Ok(len) = std::fs::metadata(f).map(|m| m.len()) else { return false };
+        sources.iter().any(|(src, src_len)| {
+            same_file::is_same_file(src, f).unwrap_or(false) || (*src_len == len && ext(src) == ext(f))
+        })
+    };
+    let mut out: Vec<PathBuf> = Vec::new();
+    for v in videos {
+        // Sidecars only count next to a video that came from the download.
+        if !v.is_file() || !from_download(v) {
+            continue;
+        }
+        let (Some(dir), Some(stem)) = (v.parent(), v.file_stem()) else { continue };
+        let stem = stem.to_string_lossy();
+        let sidecars = read_dir_sorted(dir).into_iter().filter(|e| {
+            let name = e.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            name.starts_with(stem.as_ref())
+                && e.extension().is_some_and(|x| SIDECAR_EXTS.iter().any(|s| x.eq_ignore_ascii_case(s)))
+        });
+        for f in std::iter::once(v.clone()).chain(sidecars) {
+            if !out.contains(&f) && f.is_file() && from_download(&f) {
+                out.push(f);
+            }
+        }
+    }
+    out
+}
+
+/// After deleting `file`, remove the folders it leaves empty, up to (not
+/// including) `root`. Non-empty folders stop the walk.
+pub fn remove_empty_parents(file: &Path, root: &Path) {
+    let mut dir = file.parent();
+    while let Some(d) = dir {
+        if d == root || !d.starts_with(root) || std::fs::remove_dir(d).is_err() {
+            break;
+        }
+        dir = d.parent();
+    }
+}
+
 /// Make a title safe as a folder/file name on Windows and Linux.
 pub fn safe_name(s: &str) -> String {
     let cleaned: String = s

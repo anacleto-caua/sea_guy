@@ -155,6 +155,9 @@ impl Core {
                     _ = token.cancelled() => break,
                     _ = tick.tick() => {}
                 }
+                if torrents.take_reset().await {
+                    tokio::spawn(readd_unfinished(db.clone(), torrents.clone(), token.clone()));
+                }
                 let ratio_limit = Settings::load(&db).await.ok().and_then(|s| s.seed_ratio);
                 for d in torrents.list().await {
                     if d.state == DownloadState::Blocked {
@@ -229,6 +232,13 @@ impl Core {
             });
         }
         Ok(out)
+    }
+
+    /// Remove a torrent (optionally with its files). It's marked removed so a
+    /// reset engine doesn't bring it back.
+    pub async fn remove_download(&self, info_hash: &str, delete_files: bool) -> Result<()> {
+        self.torrents.remove(info_hash, delete_files).await?;
+        mark_removed(&self.db, info_hash).await
     }
 
     /// Clear a failed import so the importer tries again.
@@ -526,6 +536,78 @@ impl Core {
         Ok(info)
     }
 
+    /// "Move to later": put a download back on the Watch later list, then
+    /// delete its torrent files and the library files imported from them.
+    /// Episode rows keep their watch history; a later download re-imports.
+    /// Returns the library entry it was filed under.
+    pub async fn move_to_later(&self, info_hash: &str) -> Result<i64> {
+        let s = self.settings().await?;
+        let info = self
+            .torrents
+            .list()
+            .await
+            .into_iter()
+            .find(|d| d.info_hash == info_hash)
+            .ok_or_else(|| anyhow::anyhow!("download not found"))?;
+        // Held throughout so the importer can't re-import halfway.
+        let _guard = self.library_lock.lock().await;
+        let row: Option<(String, String, Option<i64>)> =
+            sqlx::query_as("SELECT release_name, magnet, media_id FROM downloads WHERE info_hash = ?")
+                .bind(info_hash)
+                .fetch_optional(&self.db)
+                .await?;
+        let (title, link, media_id) =
+            row.unwrap_or_else(|| (info.name.clone(), format!("magnet:?xt=urn:btih:{info_hash}"), None));
+        let req = watchlist::SaveRequest {
+            title,
+            magnet: Some(link),
+            torrent_url: None,
+            size_bytes: Some(info.total_bytes),
+            seeders: None,
+            indexer_name: String::new(),
+        };
+        let media_id = match media_id {
+            Some(id) => {
+                watchlist::attach(&self.db, id, &req).await?;
+                id
+            }
+            None => {
+                let matcher = OnlineMatcher { http: &self.http, tmdb_key: s.tmdb_api_key.clone() };
+                watchlist::save(&self.db, &req, indexers::Scope::All, &matcher).await?
+            }
+        };
+
+        // Found before the torrent's files go: hardlinks are recognized by identity.
+        let videos: Vec<String> =
+            sqlx::query_scalar("SELECT file_path FROM episodes WHERE media_id = ? AND file_path IS NOT NULL")
+                .bind(media_id)
+                .fetch_all(&self.db)
+                .await?;
+        let videos: Vec<std::path::PathBuf> = videos.into_iter().map(Into::into).collect();
+        let copies = library::imported_copies(std::path::Path::new(&info.content_path), &videos);
+
+        self.torrents.remove(info_hash, true).await?;
+        mark_removed(&self.db, info_hash).await?;
+        let mut failed = Vec::new();
+        for f in &copies {
+            if let Err(e) = std::fs::remove_file(f) {
+                failed.push(format!("{}: {e}", f.display()));
+                continue;
+            }
+            sqlx::query("UPDATE episodes SET file_path = NULL WHERE file_path = ?")
+                .bind(f.to_string_lossy().as_ref())
+                .execute(&self.db)
+                .await?;
+            library::remove_empty_parents(f, &s.library_dir);
+        }
+        sqlx::query("UPDATE downloads SET imported_at = NULL, import_error = NULL WHERE info_hash = ?")
+            .bind(info_hash)
+            .execute(&self.db)
+            .await?;
+        anyhow::ensure!(failed.is_empty(), "saved for later, but couldn't delete {}", failed.join("; "));
+        Ok(media_id)
+    }
+
     pub async fn remove_saved(&self, saved_id: i64) -> Result<()> {
         watchlist::remove(&self.db, saved_id).await
     }
@@ -590,7 +672,7 @@ async fn record_download(
     let info = torrents.add(link).await?;
     sqlx::query(
         "INSERT INTO downloads (release_name, magnet, info_hash, state, save_path, media_id) VALUES (?, ?, ?, 'added', ?, ?)
-         ON CONFLICT(info_hash) DO UPDATE SET media_id = COALESCE(downloads.media_id, excluded.media_id)",
+         ON CONFLICT(info_hash) DO UPDATE SET state = 'added', media_id = COALESCE(downloads.media_id, excluded.media_id)",
     )
     .bind(release_name)
     .bind(link)
@@ -600,6 +682,39 @@ async fn record_download(
     .execute(db)
     .await?;
     Ok(info)
+}
+
+async fn mark_removed(db: &SqlitePool, info_hash: &str) -> Result<()> {
+    sqlx::query("UPDATE downloads SET state = 'removed' WHERE info_hash = ?").bind(info_hash).execute(db).await?;
+    Ok(())
+}
+
+/// The engine lost its torrent list: add back every download that wasn't
+/// removed and hasn't been imported yet. Existing files are rechecked, not
+/// fetched again.
+async fn readd_unfinished(db: SqlitePool, torrents: Arc<TorrentEngine>, token: CancellationToken) {
+    let rows: Vec<(String, String)> = match sqlx::query_as(
+        "SELECT release_name, magnet FROM downloads WHERE state != 'removed' AND imported_at IS NULL AND import_error IS NULL",
+    )
+    .fetch_all(&db)
+    .await
+    {
+        Ok(rows) => rows,
+        Err(e) => return tracing::warn!("listing downloads to re-add: {e}"),
+    };
+    let torrents = &torrents;
+    let adds = rows.iter().map(|(name, link)| async move {
+        // Magnets wait for metadata; a dead one shouldn't hang the rest.
+        match tokio::time::timeout(Duration::from_secs(300), torrents.add(link)).await {
+            Ok(Ok(_)) => tracing::info!("re-added {name}"),
+            Ok(Err(e)) => tracing::warn!("re-adding {name}: {e:#}"),
+            Err(_) => tracing::warn!("re-adding {name}: timed out fetching metadata"),
+        }
+    });
+    tokio::select! {
+        _ = token.cancelled() => {}
+        _ = futures::future::join_all(adds) => {}
+    }
 }
 
 /// Search every followed show and download missing episodes.

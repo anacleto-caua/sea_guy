@@ -49,11 +49,7 @@ pub fn match_query(release_name: &str, scope: Scope) -> MatchQuery {
 
 /// Save a release for later. Returns the library entry it was filed under.
 pub async fn save(db: &SqlitePool, r: &SaveRequest, scope: Scope, matcher: &impl Matcher) -> Result<i64> {
-    let link = r
-        .magnet
-        .clone()
-        .or_else(|| r.torrent_url.clone())
-        .ok_or_else(|| anyhow::anyhow!("this result has no magnet or torrent link"))?;
+    link_of(r)?;
     let q = match_query(&r.title, scope);
     let found = matcher.find(&q).await?.filter(|(_, s)| *s >= MATCH_THRESHOLD).map(|(m, _)| m);
     let media_id = match found {
@@ -73,6 +69,13 @@ pub async fn save(db: &SqlitePool, r: &SaveRequest, scope: Scope, matcher: &impl
             }
         }
     };
+    attach(db, media_id, r).await?;
+    Ok(media_id)
+}
+
+/// Save a release under an entry that's already known.
+pub async fn attach(db: &SqlitePool, media_id: i64, r: &SaveRequest) -> Result<()> {
+    let link = link_of(r)?;
     sqlx::query("UPDATE media SET watchlist = 1 WHERE id = ?").bind(media_id).execute(db).await?;
     sqlx::query(
         "INSERT INTO saved_releases (media_id, title, link, size_bytes, seeders, indexer_name) VALUES (?, ?, ?, ?, ?, ?)
@@ -80,13 +83,20 @@ pub async fn save(db: &SqlitePool, r: &SaveRequest, scope: Scope, matcher: &impl
     )
     .bind(media_id)
     .bind(&r.title)
-    .bind(&link)
+    .bind(link)
     .bind(r.size_bytes.map(|s| s as i64))
     .bind(r.seeders.map(i64::from))
     .bind(&r.indexer_name)
     .execute(db)
     .await?;
-    Ok(media_id)
+    Ok(())
+}
+
+fn link_of(r: &SaveRequest) -> Result<&str> {
+    r.magnet
+        .as_deref()
+        .or(r.torrent_url.as_deref())
+        .ok_or_else(|| anyhow::anyhow!("this result has no magnet or torrent link"))
 }
 
 pub async fn saved_for(db: &SqlitePool, media_id: i64) -> Result<Vec<SavedRelease>> {

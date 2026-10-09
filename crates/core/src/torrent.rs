@@ -7,7 +7,7 @@
 //! no per-socket binding in librqbit, so there the guard is the only line.
 
 use std::num::NonZeroU32;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -119,6 +119,8 @@ struct Inner {
     status: EngineStatus,
     /// Last snapshot, served while the session is down.
     last: Vec<DownloadInfo>,
+    /// The session started without its saved torrent list (see `set_aside_broken_session`).
+    reset: bool,
 }
 
 pub struct TorrentEngine {
@@ -131,7 +133,7 @@ impl TorrentEngine {
     /// if the network is allowed.
     pub fn start(cfg: EngineConfig, shutdown: CancellationToken) -> Arc<Self> {
         let engine = Arc::new(Self {
-            inner: Mutex::new(Inner { session: None, cfg, status: EngineStatus::Starting, last: Vec::new() }),
+            inner: Mutex::new(Inner { session: None, cfg, status: EngineStatus::Starting, last: Vec::new(), reset: false }),
             shutdown,
         });
         let guard = engine.clone();
@@ -141,6 +143,12 @@ impl TorrentEngine {
 
     pub async fn status(&self) -> EngineStatus {
         self.inner.lock().await.status.clone()
+    }
+
+    /// True once after the session came up with its torrent list reset, so
+    /// the caller can add back what it knows about.
+    pub async fn take_reset(&self) -> bool {
+        std::mem::take(&mut self.inner.lock().await.reset)
     }
 
     /// Apply changed settings. Interface/folder changes restart the session;
@@ -308,9 +316,10 @@ impl TorrentEngine {
                     return; // wait for reconfigure() instead of retrying every tick
                 }
                 match self.create_session(&g.cfg).await {
-                    Ok(s) => {
+                    Ok((s, reset)) => {
                         g.session = Some(s);
                         g.status = EngineStatus::Running;
+                        g.reset |= reset;
                     }
                     Err(e) => g.status = EngineStatus::Failed { error: format!("{e:#}") },
                 }
@@ -320,10 +329,12 @@ impl TorrentEngine {
         }
     }
 
-    async fn create_session(&self, cfg: &EngineConfig) -> Result<Arc<Session>> {
+    /// The session, and whether its saved torrent list had to be set aside.
+    async fn create_session(&self, cfg: &EngineConfig) -> Result<(Arc<Session>, bool)> {
         std::fs::create_dir_all(&cfg.download_dir)
             .with_context(|| format!("creating {}", cfg.download_dir.display()))?;
         std::fs::create_dir_all(&cfg.state_dir)?;
+        let reset = set_aside_broken_session(&cfg.state_dir)?;
 
         let opts = SessionOptions {
             fastresume: true,
@@ -347,8 +358,24 @@ impl TorrentEngine {
             ..Default::default()
         };
 
-        Session::new_with_opts(cfg.download_dir.clone(), opts).await
+        Ok((Session::new_with_opts(cfg.download_dir.clone(), opts).await?, reset))
     }
+}
+
+/// librqbit refuses to start on an unreadable session.json (e.g. one left
+/// empty by a kill mid-write). Rename it so the session starts fresh; the
+/// downloads are re-added from our own database. Returns whether it did.
+fn set_aside_broken_session(state_dir: &Path) -> Result<bool> {
+    let file = state_dir.join("session.json");
+    let Ok(bytes) = std::fs::read(&file) else { return Ok(false) };
+    if serde_json::from_slice::<serde_json::Value>(&bytes).is_ok() {
+        return Ok(false);
+    }
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let aside = state_dir.join(format!("session.json.broken-{stamp}"));
+    std::fs::rename(&file, &aside).with_context(|| format!("setting aside unreadable {}", file.display()))?;
+    tracing::warn!("torrent session list was unreadable; moved it to {}", aside.display());
+    Ok(true)
 }
 
 fn kib(v: u32) -> Option<NonZeroU32> {

@@ -339,3 +339,40 @@ async fn live_anilist_matches() {
     core.shutdown().await;
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn finds_only_files_imported_from_a_download() {
+    let root = tmp("copies");
+    let torrent_dir = root.join("Downloads/[Grp] Show (01-02)");
+    touch(&torrent_dir, "[Grp] Show - 01.mkv");
+    touch(&torrent_dir, "[Grp] Show - 01.ass");
+    std::fs::write(torrent_dir.join("[Grp] Show - 02.mkv"), b"two").unwrap();
+    let season = root.join("Anime/Show/Season 01");
+    std::fs::create_dir_all(&season).unwrap();
+    // Episode 1 hardlinked, episode 2 copied (another volume), episode 3 the user's own.
+    std::fs::hard_link(torrent_dir.join("[Grp] Show - 01.mkv"), season.join("Show - S01E01.mkv")).unwrap();
+    std::fs::hard_link(torrent_dir.join("[Grp] Show - 01.ass"), season.join("Show - S01E01.ass")).unwrap();
+    std::fs::copy(torrent_dir.join("[Grp] Show - 02.mkv"), season.join("Show - S01E02.mkv")).unwrap();
+    std::fs::write(season.join("Show - S01E03.mkv"), b"mine!").unwrap();
+    touch(&season, "Show - S01E03.ass"); // same size and extension as the torrent's subtitle
+
+    let videos: Vec<PathBuf> = (1..=3).map(|n| season.join(format!("Show - S01E0{n}.mkv"))).collect();
+    let mut found = library::imported_copies(&torrent_dir, &videos);
+    found.sort();
+    let mut want = vec![season.join("Show - S01E01.ass"), season.join("Show - S01E01.mkv"), season.join("Show - S01E02.mkv")];
+    want.sort();
+    assert_eq!(found, want);
+
+    for f in &found {
+        std::fs::remove_file(f).unwrap();
+        library::remove_empty_parents(f, &root);
+    }
+    assert!(season.join("Show - S01E03.mkv").exists(), "the user's file stays, and so does its folder");
+
+    std::fs::remove_file(season.join("Show - S01E03.mkv")).unwrap();
+    std::fs::remove_file(season.join("Show - S01E03.ass")).unwrap();
+    library::remove_empty_parents(&season.join("Show - S01E03.mkv"), &root);
+    assert!(!root.join("Anime").exists(), "emptied folders go");
+    assert!(root.exists(), "the library root is never removed");
+    let _ = std::fs::remove_dir_all(&root);
+}

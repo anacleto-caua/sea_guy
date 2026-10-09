@@ -94,6 +94,11 @@ async fn save_for_later(core: State<'_, Core>, release: SaveRequest, scope: Opti
 }
 
 #[tauri::command]
+async fn move_to_later(core: State<'_, Core>, info_hash: String) -> CmdResult<i64> {
+    core.move_to_later(&info_hash).await.map_err(err)
+}
+
+#[tauri::command]
 async fn download_saved(core: State<'_, Core>, saved_id: i64) -> CmdResult<DownloadInfo> {
     core.download_saved(saved_id).await.map_err(err)
 }
@@ -125,7 +130,7 @@ async fn resume_download(core: State<'_, Core>, info_hash: String) -> CmdResult<
 
 #[tauri::command]
 async fn remove_download(core: State<'_, Core>, info_hash: String, delete_files: bool) -> CmdResult<()> {
-    core.torrents.remove(&info_hash, delete_files).await.map_err(err)
+    core.remove_download(&info_hash, delete_files).await.map_err(err)
 }
 
 #[tauri::command]
@@ -422,6 +427,7 @@ pub fn run() {
             resume_all,
             retry_import,
             save_for_later,
+            move_to_later,
             download_saved,
             remove_saved,
             set_watch_later,
