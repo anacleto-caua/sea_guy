@@ -172,6 +172,51 @@ mod android {
 
     /// Handle to `PlayerPlugin.kt` in the generated Android project.
     pub struct Player(pub PluginHandle<tauri::Wry>);
+    /// Handle to `BackgroundPlugin.kt` (starts/stops `DownloadService`).
+    pub struct Background(pub PluginHandle<tauri::Wry>);
+
+    #[derive(Serialize)]
+    struct SetActive {
+        active: bool,
+        text: String,
+    }
+
+    /// Run the foreground service only while something is downloading.
+    pub fn watch_downloads(app: tauri::AppHandle) {
+        tauri::async_runtime::spawn(async move {
+            let core = app.state::<sea_core::Core>();
+            let token = core.shutdown_token();
+            let mut last: Option<usize> = None;
+            loop {
+                tokio::select! {
+                    _ = token.cancelled() => break,
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => {}
+                }
+                let active = core
+                    .torrents
+                    .list()
+                    .await
+                    .iter()
+                    .filter(|d| {
+                        matches!(d.state, sea_core::torrent::DownloadState::Downloading | sea_core::torrent::DownloadState::Initializing)
+                    })
+                    .count();
+                if last == Some(active) {
+                    continue;
+                }
+                last = Some(active);
+                let text = match active {
+                    0 => String::new(),
+                    1 => "1 download in progress".into(),
+                    n => format!("{n} downloads in progress"),
+                };
+                let args = SetActive { active: active > 0, text };
+                if let Err(e) = app.state::<Background>().0.run_mobile_plugin::<serde_json::Value>("setActive", args) {
+                    tracing::warn!("download service: {e}");
+                }
+            }
+        });
+    }
 
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
@@ -184,8 +229,8 @@ mod android {
     pub fn init() -> TauriPlugin<tauri::Wry> {
         Builder::new("seaplayer")
             .setup(|app, api| {
-                let handle = api.register_android_plugin("dev.anacleto.seaguy", "PlayerPlugin")?;
-                app.manage(Player(handle));
+                app.manage(Player(api.register_android_plugin("dev.anacleto.seaguy", "PlayerPlugin")?));
+                app.manage(Background(api.register_android_plugin("dev.anacleto.seaguy", "BackgroundPlugin")?));
                 Ok(())
             })
             .build()
@@ -294,6 +339,8 @@ pub fn run() {
         .setup(|app| {
             let core = tauri::async_runtime::block_on(Core::start(app_paths(app)?))?;
             app.manage(core);
+            #[cfg(target_os = "android")]
+            android::watch_downloads(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
