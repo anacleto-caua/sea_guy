@@ -3,6 +3,7 @@
 use sea_core::indexers::SearchResponse;
 use sea_core::library::{ImportResult, MediaDetail, MediaSummary, ScanReport};
 use sea_core::metadata::{MediaKind, MediaMeta, MetaSource};
+use sea_core::player::{find_mpv, NowPlaying};
 use sea_core::torrent::{DownloadInfo, EngineStatus};
 use sea_core::{net, parser, paths::AppPaths, Core, Settings};
 use serde::Serialize;
@@ -122,6 +123,51 @@ async fn set_match(
 }
 
 #[tauri::command]
+async fn play_episode(core: State<'_, Core>, episode_id: i64) -> CmdResult<()> {
+    core.play_episode(episode_id).await.map_err(err)
+}
+
+/// Play the first unwatched episode; errors if everything is watched.
+#[tauri::command]
+async fn play_next(core: State<'_, Core>, media_id: i64) -> CmdResult<()> {
+    let ep = core.next_episode(media_id).await.map_err(err)?.ok_or("nothing left to watch")?;
+    core.play_episode(ep).await.map_err(err)
+}
+
+#[tauri::command]
+async fn stop_playback(core: State<'_, Core>) -> CmdResult<()> {
+    core.player.stop().await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn now_playing(core: State<'_, Core>) -> CmdResult<Option<NowPlaying>> {
+    Ok(core.player.now_playing().await)
+}
+
+#[tauri::command]
+async fn set_watched(core: State<'_, Core>, episode_id: i64, watched: bool) -> CmdResult<()> {
+    core.set_watched(episode_id, watched).await.map_err(err)
+}
+
+#[tauri::command]
+async fn set_media_langs(
+    core: State<'_, Core>,
+    media_id: i64,
+    audio: Option<String>,
+    subs: Option<String>,
+) -> CmdResult<()> {
+    core.set_media_langs(media_id, audio, subs).await.map_err(err)
+}
+
+/// Which mpv would be used, for the Settings page.
+#[tauri::command]
+async fn mpv_location(core: State<'_, Core>) -> CmdResult<Option<String>> {
+    let s = core.settings().await.map_err(err)?;
+    Ok(find_mpv(s.mpv_path.as_deref()).map(|p| p.display().to_string()))
+}
+
+#[tauri::command]
 fn list_interfaces() -> Vec<net::Interface> {
     net::list_interfaces()
 }
@@ -165,6 +211,13 @@ fn main() {
             library_get,
             metadata_search,
             set_match,
+            play_episode,
+            play_next,
+            stop_playback,
+            now_playing,
+            set_watched,
+            set_media_langs,
+            mpv_location,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build sea_guy");

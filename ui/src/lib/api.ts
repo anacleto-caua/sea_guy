@@ -13,6 +13,7 @@ export interface Settings {
   tmdb_api_key: string | null;
   profile: Profile;
   auto_import: boolean;
+  mpv_path: string | null;
 }
 
 export type MetaSource = "anilist" | "tmdb";
@@ -166,7 +167,31 @@ export const api = {
     invoke<MediaMeta[]>("metadata_search", { source, kind, query }),
   setMatch: (mediaId: number, source: MetaSource, kind: MediaKind, id: number) =>
     invoke<MediaDetail>("set_match", { mediaId, source, kind, id }),
+  playEpisode: (episodeId: number) => invoke<void>("play_episode", { episodeId }),
+  playNext: (mediaId: number) => invoke<void>("play_next", { mediaId }),
+  stopPlayback: () => invoke<void>("stop_playback"),
+  nowPlaying: () => invoke<NowPlaying | null>("now_playing"),
+  setWatched: (episodeId: number, watched: boolean) => invoke<void>("set_watched", { episodeId, watched }),
+  setMediaLangs: (mediaId: number, audio: string | null, subs: string | null) =>
+    invoke<void>("set_media_langs", { mediaId, audio, subs }),
+  mpvLocation: () => invoke<string | null>("mpv_location"),
 };
+
+export interface NowPlaying {
+  title: string;
+  position_s: number;
+  duration_s: number | null;
+  episode_id: number | null;
+  media_id: number | null;
+}
+
+export function formatTime(s: number): string {
+  const t = Math.max(0, Math.floor(s));
+  const h = Math.floor(t / 3600);
+  const m = Math.floor((t % 3600) / 60);
+  const sec = String(t % 60).padStart(2, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${sec}` : `${m}:${sec}`;
+}
 
 export type EngineStatus =
   | { kind: "starting" }

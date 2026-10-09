@@ -30,6 +30,8 @@ pub struct Settings {
     pub profile: Profile,
     /// Link finished downloads into the library automatically.
     pub auto_import: bool,
+    /// Path to mpv; None = auto-detect.
+    pub mpv_path: Option<String>,
 }
 
 impl Default for Settings {
@@ -49,6 +51,7 @@ impl Default for Settings {
             tmdb_api_key: None,
             profile: Profile::default(),
             auto_import: true,
+            mpv_path: None,
         }
     }
 }

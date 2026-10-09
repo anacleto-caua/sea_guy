@@ -4,6 +4,7 @@
   let s = $state<Settings | null>(null);
   let info = $state<AppInfo | null>(null);
   let interfaces = $state<NetInterface[]>([]);
+  let mpvFound = $state<string | null>(null);
   let status = $state("");
   let error = $state("");
 
@@ -15,7 +16,12 @@
 
   async function load() {
     try {
-      [s, info, interfaces] = await Promise.all([api.getSettings(), api.appInfo(), api.listInterfaces()]);
+      [s, info, interfaces, mpvFound] = await Promise.all([
+        api.getSettings(),
+        api.appInfo(),
+        api.listInterfaces(),
+        api.mpvLocation(),
+      ]);
       audio = s.audio_langs.join(", ");
       subs = s.sub_langs.join(", ");
       preferred = s.profile.preferred_groups.join(", ");
@@ -37,6 +43,7 @@
     s.profile.blocked_groups = splitList(blocked);
     s.bind_interface = s.bind_interface?.trim() || null;
     s.tmdb_api_key = s.tmdb_api_key?.trim() || null;
+    s.mpv_path = s.mpv_path?.trim() || null;
     try {
       await api.saveSettings($state.snapshot(s));
       status = "Saved";
@@ -74,6 +81,11 @@
     <label>
       <span>Subtitle languages <small class="muted">e.g. eng, por</small></span>
       <input bind:value={subs} />
+    </label>
+
+    <label>
+      <span>mpv path <small class="muted">{mpvFound ? `using ${mpvFound}` : "mpv not found: install it or set the path"}</small></span>
+      <input bind:value={s.mpv_path} placeholder="auto-detect" />
     </label>
 
     <h2>Release preferences</h2>

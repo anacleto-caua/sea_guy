@@ -9,6 +9,7 @@ pub mod metadata;
 pub mod net;
 pub mod parser;
 pub mod paths;
+pub mod player;
 pub mod scoring;
 pub mod settings;
 pub mod torrent;
@@ -33,6 +34,7 @@ pub struct Core {
     pub paths: paths::AppPaths,
     pub http: Arc<http::Http>,
     pub torrents: Arc<TorrentEngine>,
+    pub player: Arc<player::Player>,
     /// Serializes scans and imports so they don't race on the same rows.
     library_lock: Arc<Mutex<()>>,
     shutdown: CancellationToken,
@@ -46,7 +48,8 @@ impl Core {
         let http = Arc::new(http::Http::new(db.clone(), shutdown.clone())?);
         let settings = Settings::load(&db).await?;
         let torrents = TorrentEngine::start(EngineConfig::from_settings(paths.torrent_state_dir(), &settings), shutdown.clone());
-        let core = Self { db, paths, http, torrents, library_lock: Arc::new(Mutex::new(())), shutdown };
+        let player = Arc::new(player::Player::new(paths.data_dir.join("ipc"), shutdown.clone()));
+        let core = Self { db, paths, http, torrents, player, library_lock: Arc::new(Mutex::new(())), shutdown };
         core.spawn_importer();
         Ok(core)
     }
@@ -123,6 +126,114 @@ impl Core {
         library::get(&self.db, id).await
     }
 
+    /// Play an episode in mpv with the show's (or global) language preferences,
+    /// resuming where it was left. Progress is saved as it plays.
+    pub async fn play_episode(&self, episode_id: i64) -> Result<()> {
+        self.play_episode_with(episode_id, Vec::new()).await
+    }
+
+    pub async fn play_episode_with(&self, episode_id: i64, extra_args: Vec<String>) -> Result<()> {
+        type Row = (Option<String>, f64, bool, i64, Option<i64>, i64, String, String, Option<String>, Option<String>);
+        let row: Option<Row> = sqlx::query_as(
+            "SELECT e.file_path, e.position_s, e.watched, e.number, e.season, m.id, m.title, m.kind, m.audio_langs, m.sub_langs
+             FROM episodes e JOIN media m ON m.id = e.media_id WHERE e.id = ?",
+        )
+        .bind(episode_id)
+        .fetch_optional(&self.db)
+        .await?;
+        let Some((file, pos, watched, number, season, media_id, title, kind, audio, subs)) = row else {
+            anyhow::bail!("no such episode");
+        };
+        let file = file.filter(|f| std::path::Path::new(f).exists()).ok_or_else(|| anyhow::anyhow!("file is missing on disk"))?;
+
+        let s = self.settings().await?;
+        let mpv = player::find_mpv(s.mpv_path.as_deref())
+            .ok_or_else(|| anyhow::anyhow!("mpv not found; install it or set its path in Settings"))?;
+        let langs = |own: Option<String>, global: &[String]| -> Vec<String> {
+            match own.filter(|o| !o.trim().is_empty()) {
+                Some(o) => o.split(',').map(|x| x.trim().to_lowercase()).filter(|x| !x.is_empty()).collect(),
+                None => global.to_vec(),
+            }
+        };
+        let label = match (kind.as_str(), season) {
+            ("movie", _) => title.clone(),
+            (_, Some(s)) if s > 1 => format!("{title} - S{s}E{number:02}"),
+            _ => format!("{title} - {number:02}"),
+        };
+        let req = player::PlayRequest {
+            target: file,
+            title: label,
+            // A finished episode starts over.
+            start_s: if watched { 0.0 } else { pos },
+            audio_langs: langs(audio, &s.audio_langs),
+            sub_langs: langs(subs, &s.sub_langs),
+            extra_args,
+        };
+        let mut rx = self.player.play(&mpv, req, Some(episode_id), Some(media_id)).await?;
+
+        let db = self.db.clone();
+        tokio::spawn(async move {
+            while let Some(ev) = rx.recv().await {
+                let res = match ev {
+                    player::PlayerEvent::Progress { position_s, .. } => {
+                        sqlx::query("UPDATE episodes SET position_s = ? WHERE id = ?")
+                            .bind(position_s)
+                            .bind(episode_id)
+                            .execute(&db)
+                            .await
+                    }
+                    player::PlayerEvent::Ended { position_s, watched, .. } => {
+                        sqlx::query(
+                            "UPDATE episodes SET watched = MAX(watched, ?), position_s = CASE WHEN ? THEN 0 ELSE ? END WHERE id = ?",
+                        )
+                        .bind(watched)
+                        .bind(watched)
+                        .bind(position_s)
+                        .bind(episode_id)
+                        .execute(&db)
+                        .await
+                    }
+                };
+                if let Err(e) = res {
+                    tracing::warn!("saving playback progress: {e}");
+                }
+            }
+        });
+        Ok(())
+    }
+
+    /// First unwatched episode with a file: what "Continue" plays.
+    pub async fn next_episode(&self, media_id: i64) -> Result<Option<i64>> {
+        Ok(sqlx::query_scalar(
+            "SELECT id FROM episodes WHERE media_id = ? AND watched = 0 AND file_path IS NOT NULL
+             ORDER BY season, number LIMIT 1",
+        )
+        .bind(media_id)
+        .fetch_optional(&self.db)
+        .await?)
+    }
+
+    pub async fn set_watched(&self, episode_id: i64, watched: bool) -> Result<()> {
+        sqlx::query("UPDATE episodes SET watched = ?, position_s = 0 WHERE id = ?")
+            .bind(watched)
+            .bind(episode_id)
+            .execute(&self.db)
+            .await?;
+        Ok(())
+    }
+
+    /// Per-show language overrides; empty/None falls back to Settings.
+    pub async fn set_media_langs(&self, media_id: i64, audio: Option<String>, subs: Option<String>) -> Result<()> {
+        let clean = |v: Option<String>| v.map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty());
+        sqlx::query("UPDATE media SET audio_langs = ?, sub_langs = ? WHERE id = ?")
+            .bind(clean(audio))
+            .bind(clean(subs))
+            .bind(media_id)
+            .execute(&self.db)
+            .await?;
+        Ok(())
+    }
+
     async fn tmdb_key(&self) -> Result<String> {
         self.settings()
             .await?
@@ -169,6 +280,7 @@ impl Core {
 
     /// Stop torrents and all background work, then close the database. Idempotent.
     pub async fn shutdown(&self) {
+        self.player.stop().await;
         self.torrents.shutdown().await;
         self.shutdown.cancel();
         self.db.close().await;
