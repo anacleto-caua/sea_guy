@@ -42,7 +42,7 @@ pub struct SearchResult {
 }
 
 impl SearchResult {
-    pub(crate) fn new(indexer: IndexerId, title: String) -> Self {
+    pub fn new(indexer: IndexerId, title: String) -> Self {
         let release = parser::parse(&title);
         Self {
             indexer,

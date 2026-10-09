@@ -14,6 +14,7 @@ export interface Settings {
   profile: Profile;
   auto_import: boolean;
   mpv_path: string | null;
+  follow_interval_min: number;
 }
 
 export type MetaSource = "anilist" | "tmdb";
@@ -30,6 +31,7 @@ export interface MediaSummary {
   available: number;
   watched: number;
   matched: boolean;
+  followed: boolean;
 }
 
 export interface EpisodeRow {
@@ -59,6 +61,8 @@ export interface MediaDetail {
   manual_match: boolean;
   audio_langs: string | null;
   sub_langs: string | null;
+  followed: boolean;
+  last_checked: string | null;
   episodes: EpisodeRow[];
 }
 
@@ -175,7 +179,18 @@ export const api = {
   setMediaLangs: (mediaId: number, audio: string | null, subs: string | null) =>
     invoke<void>("set_media_langs", { mediaId, audio, subs }),
   mpvLocation: () => invoke<string | null>("mpv_location"),
+  setFollowed: (mediaId: number, followed: boolean) => invoke<void>("set_followed", { mediaId, followed }),
+  addMedia: (source: MetaSource, kind: MediaKind, id: number, follow: boolean) =>
+    invoke<number>("add_media", { source, kind, id, follow }),
+  checkFollowed: () => invoke<FollowReport[]>("check_followed"),
 };
+
+export interface FollowReport {
+  media_id: number;
+  title: string;
+  grabbed: string[];
+  error: string | null;
+}
 
 export interface NowPlaying {
   title: string;

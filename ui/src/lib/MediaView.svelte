@@ -103,10 +103,26 @@
         {:else if m.episodes.some((e) => e.file_path)}
           <span class="muted">All watched</span>
         {/if}
+        {#if m.kind !== "movie"}
+          <button
+            class:following={m.followed}
+            title="While the app is open, new episodes are downloaded automatically"
+            onclick={() => run(() => api.setFollowed(m!.id, !m!.followed)).then(() => load(m!.id))}
+          >
+            {m.followed ? "★ Following" : "☆ Follow"}
+          </button>
+        {/if}
         <button onclick={() => (editingLangs = !editingLangs)}>Languages</button>
         <button onclick={() => (fixing = !fixing)}>{fixing ? "Cancel" : "Fix match"}</button>
         {#if m.path}<button onclick={() => api.openPath(m!.path!)}>Open folder</button>{/if}
       </div>
+
+      {#if m.followed}
+        <div class="muted hint">
+          New episodes download automatically while sea_guy is open ·
+          {m.last_checked ? `last checked ${m.last_checked} UTC` : "not checked yet"}
+        </div>
+      {/if}
 
       {#if editingLangs}
         <form class="langs" onsubmit={(e) => { e.preventDefault(); saveLangs(); }}>
@@ -176,6 +192,7 @@
   .desc { white-space: pre-line; line-height: 1.5; max-width: 760px; color: #c9ced6; max-height: 9.5em; overflow: auto; }
   .actions { display: flex; gap: 8px; margin-top: 12px; align-items: center; flex-wrap: wrap; }
   .now { color: var(--ok); font-weight: 600; margin-right: 4px; }
+  .following { border-color: #e0b252; color: #e0b252; }
   .langs { display: flex; gap: 10px; align-items: flex-end; margin-top: 12px; flex-wrap: wrap; }
   .langs label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
   .langs input { width: 180px; }

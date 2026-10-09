@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { api, type MediaSummary, type ScanReport } from "../lib/api";
+  import { api, type FollowReport, type MediaSummary, type ScanReport } from "../lib/api";
+  import AddShow from "../lib/AddShow.svelte";
   import MediaView from "../lib/MediaView.svelte";
 
   type Filter = "all" | "anime" | "movie" | "unmatched";
@@ -11,6 +12,22 @@
   let scanning = $state(false);
   let report = $state<ScanReport | null>(null);
   let error = $state("");
+  let adding = $state(false);
+  let checking = $state(false);
+  let followReport = $state<FollowReport[] | null>(null);
+
+  async function checkNow() {
+    checking = true;
+    error = "";
+    try {
+      followReport = await api.checkFollowed();
+      await load();
+    } catch (e) {
+      error = String(e);
+    } finally {
+      checking = false;
+    }
+  }
 
   async function load() {
     try {
@@ -52,10 +69,32 @@
 {:else}
   <div class="head">
     <h1>Library</h1>
-    <button class="primary" onclick={scan} disabled={scanning}>
-      {scanning ? "Scanning… (looking up titles)" : "Scan library"}
-    </button>
+    <div class="head-actions">
+      <button onclick={() => (adding = !adding)}>{adding ? "Close" : "+ Add show"}</button>
+      <button onclick={checkNow} disabled={checking} title="Look for new episodes of followed shows now">
+        {checking ? "Checking…" : "Check followed now"}
+      </button>
+      <button class="primary" onclick={scan} disabled={scanning}>
+        {scanning ? "Scanning… (looking up titles)" : "Scan library"}
+      </button>
+    </div>
   </div>
+
+  {#if adding}
+    <AddShow onadded={(id) => { adding = false; selected = id; }} />
+  {/if}
+
+  {#if followReport}
+    <p class="muted report">
+      {#each followReport as r}
+        <b>{r.title}</b>:
+        {r.grabbed.length ? `downloading ${r.grabbed.length} new` : "nothing new"}
+        {#if r.error}<span class="warn"> ({r.error})</span>{/if}<br />
+      {:else}
+        No followed shows yet. Open a show and press ☆ Follow.
+      {/each}
+    </p>
+  {/if}
 
   {#if error}<p class="error">{error}</p>{/if}
   {#if report}
@@ -89,6 +128,7 @@
             <div class="placeholder">{m.matched ? m.title.slice(0, 1) : "?"}</div>
           {/if}
           {#if !m.matched}<span class="badge warn-badge">unmatched</span>{/if}
+          {#if m.followed}<span class="badge follow-badge" title="Following">★</span>{/if}
           {#if m.kind !== "movie" && m.available > 0}
             <span class="badge count">{m.available}{m.total_episodes ? `/${m.total_episodes}` : ""}</span>
           {/if}
@@ -136,6 +176,8 @@
   }
   .count { right: 6px; bottom: 6px; }
   .warn-badge { left: 6px; top: 6px; color: #e0b252; }
+  .follow-badge { right: 6px; top: 6px; color: #e0b252; }
+  .head-actions { display: flex; gap: 8px; }
   .title { font-weight: 600; margin-top: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .sub { font-size: 12px; margin-top: 2px; }
 </style>

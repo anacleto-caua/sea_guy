@@ -246,6 +246,52 @@ async fn imports_finished_download_with_hardlinks_and_sidecars() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+#[tokio::test]
+async fn import_uses_the_followed_show_without_guessing() {
+    let root = tmp("import_known");
+    let lib = root.join("media");
+    let dl = lib.join("Downloads");
+    // Release name the matcher would never recognize.
+    touch(&dl, "[Grp] KnM S2 - 04 [1080p].mkv");
+
+    let core = Core::start(AppPaths::at(root.join("data"))).await.unwrap();
+    let media_id = library::upsert_meta(&core.db, &meta(42, "Kaze no Machi 2nd Season", MediaKind::Anime, 2023), None)
+        .await
+        .unwrap();
+    let hash = "b".repeat(40);
+    sqlx::query("INSERT INTO downloads (release_name, magnet, info_hash, media_id) VALUES (?, 'magnet:', ?, ?)")
+        .bind("[Grp] KnM S2 - 04 [1080p]")
+        .bind(&hash)
+        .bind(media_id)
+        .execute(&core.db)
+        .await
+        .unwrap();
+    let d = DownloadInfo {
+        info_hash: hash,
+        name: "[Grp] KnM S2 - 04 [1080p].mkv".into(),
+        state: DownloadState::Seeding,
+        progress: 1.0,
+        total_bytes: 1,
+        done_bytes: 1,
+        uploaded_bytes: 0,
+        ratio: 0.0,
+        down_speed: 0,
+        up_speed: 0,
+        eta_secs: None,
+        path: dl.to_string_lossy().into_owned(),
+        error: None,
+    };
+
+    let res = library::import_finished(&core.db, &lib, &[d], &FakeMatcher(vec![])).await.unwrap();
+    assert_eq!((res[0].media_id, res[0].error.as_deref()), (Some(media_id), None));
+    assert!(lib.join("Anime/Kaze no Machi 2nd Season (2023)/Season 02/Kaze no Machi 2nd Season - S02E04 [Grp].mkv").exists());
+    let detail = library::get(&core.db, media_id).await.unwrap();
+    assert_eq!(detail.episodes.iter().map(|e| e.number).collect::<Vec<_>>(), vec![4]);
+
+    core.shutdown().await;
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Scan a real folder (read-only) into a throwaway database:
 /// `SEA_LIBRARY=C:\path\to\media cargo test -p sea_core --test library -- --ignored live_scan --nocapture`
 #[tokio::test]

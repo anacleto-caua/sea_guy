@@ -155,7 +155,7 @@ fn mentions_season(title: &str, n: u32) -> bool {
 }
 
 /// Drop "2nd Season", "Season 2", "Part 2", "S2" style words from a title.
-fn strip_season_words(title: &str) -> String {
+pub fn strip_season_words(title: &str) -> String {
     let t = normalize(title);
     let words: Vec<&str> = t.split(' ').collect();
     let is_marker = |w: &str| matches!(w, "season" | "part" | "cour");

@@ -443,6 +443,7 @@ pub struct MediaSummary {
     pub available: i64,
     pub watched: i64,
     pub matched: bool,
+    pub followed: bool,
 }
 
 pub async fn list(db: &SqlitePool) -> Result<Vec<MediaSummary>> {
@@ -450,7 +451,8 @@ pub async fn list(db: &SqlitePool) -> Result<Vec<MediaSummary>> {
         "SELECT m.id, m.kind, m.title, m.year, m.cover_url, m.format, m.total_episodes,
                 COUNT(e.file_path) AS available,
                 COALESCE(SUM(e.watched), 0) AS watched,
-                (m.anilist_id IS NOT NULL OR m.tmdb_id IS NOT NULL) AS matched
+                (m.anilist_id IS NOT NULL OR m.tmdb_id IS NOT NULL) AS matched,
+                m.followed
          FROM media m LEFT JOIN episodes e ON e.media_id = m.id
          GROUP BY m.id
          ORDER BY m.title COLLATE NOCASE",
@@ -488,6 +490,8 @@ pub struct MediaDetail {
     pub manual_match: bool,
     pub audio_langs: Option<String>,
     pub sub_langs: Option<String>,
+    pub followed: bool,
+    pub last_checked: Option<String>,
     pub episodes: Vec<EpisodeRow>,
 }
 
@@ -510,12 +514,14 @@ struct MediaRow {
     manual_match: bool,
     audio_langs: Option<String>,
     sub_langs: Option<String>,
+    followed: bool,
+    last_checked: Option<String>,
 }
 
 pub async fn get(db: &SqlitePool, id: i64) -> Result<MediaDetail> {
     let m: MediaRow = sqlx::query_as(
         "SELECT id, kind, title, alt_titles, year, format, status, total_episodes, cover_url, banner_url,
-                description, path, anilist_id, tmdb_id, manual_match, audio_langs, sub_langs
+                description, path, anilist_id, tmdb_id, manual_match, audio_langs, sub_langs, followed, last_checked
          FROM media WHERE id = ?",
     )
     .bind(id)
@@ -547,6 +553,8 @@ pub async fn get(db: &SqlitePool, id: i64) -> Result<MediaDetail> {
         manual_match: m.manual_match,
         audio_langs: m.audio_langs,
         sub_langs: m.sub_langs,
+        followed: m.followed,
+        last_checked: m.last_checked,
         episodes,
     })
 }
@@ -574,15 +582,15 @@ pub async fn import_finished(
         if !finished {
             continue;
         }
-        let row: Option<(i64, String)> = sqlx::query_as(
-            "SELECT id, release_name FROM downloads WHERE info_hash = ? AND imported_at IS NULL AND import_error IS NULL",
+        let row: Option<(i64, String, Option<i64>)> = sqlx::query_as(
+            "SELECT id, release_name, media_id FROM downloads WHERE info_hash = ? AND imported_at IS NULL AND import_error IS NULL",
         )
         .bind(&d.info_hash)
         .fetch_optional(db)
         .await?;
-        let Some((row_id, release_name)) = row else { continue };
+        let Some((row_id, release_name, known_media)) = row else { continue };
 
-        let result = import_one(db, library, d, &release_name, matcher).await;
+        let result = import_one(db, library, d, &release_name, known_media, matcher).await;
         let (media_id, files, error) = match result {
             Ok((m, n)) => (Some(m), n, None),
             Err(e) => (None, 0, Some(format!("{e:#}"))),
@@ -604,6 +612,7 @@ async fn import_one(
     library: &Path,
     d: &DownloadInfo,
     release_name: &str,
+    known_media: Option<i64>,
     matcher: &impl Matcher,
 ) -> Result<(i64, usize)> {
     // librqbit puts a torrent's content at <output_folder>/<name>.
@@ -624,22 +633,46 @@ async fn import_one(
         season: rel.season,
         movie_like: files.len() == 1 && rel.episodes.is_none() && rel.season.is_none(),
     };
-    let meta = matcher.find(&q).await?.filter(|(_, s)| *s >= MATCH_THRESHOLD).map(|(m, _)| m);
+    // Downloads started from a followed show already know their media.
+    type KnownMedia = (i64, String, Option<u32>, String, Option<String>);
+    let known: Option<KnownMedia> = match known_media {
+        Some(id) => sqlx::query_as("SELECT id, title, year, kind, path FROM media WHERE id = ?")
+            .bind(id)
+            .fetch_optional(db)
+            .await?,
+        None => None,
+    };
+    let meta = match known {
+        Some(_) => None,
+        None => matcher.find(&q).await?.filter(|(_, s)| *s >= MATCH_THRESHOLD).map(|(m, _)| m),
+    };
 
-    let (title, year, kind) = match &meta {
-        Some(m) => (m.title.clone(), m.year, m.kind),
-        None => (q.title.clone(), q.year, if q.movie_like { MediaKind::Movie } else { MediaKind::Anime }),
+    let (title, year, kind) = match (&known, &meta) {
+        (Some((_, t, y, k, _)), _) => (t.clone(), *y, if k == "movie" { MediaKind::Movie } else { MediaKind::Anime }),
+        (None, Some(m)) => (m.title.clone(), m.year, m.kind),
+        (None, None) => (q.title.clone(), q.year, if q.movie_like { MediaKind::Movie } else { MediaKind::Anime }),
     };
     let folder = match year {
         Some(y) => format!("{} ({y})", safe_name(&title)),
         None => safe_name(&title),
     };
-    let base = library.join(if kind == MediaKind::Movie { "Movies" } else { "Anime" }).join(&folder);
+    // A show that already has a folder (from a scan) keeps getting episodes there.
+    let existing_dir = known.as_ref().and_then(|k| k.4.clone()).map(PathBuf::from).filter(|p| p.is_dir());
+    let base = existing_dir
+        .unwrap_or_else(|| library.join(if kind == MediaKind::Movie { "Movies" } else { "Anime" }).join(&folder));
     let base_str = base.to_string_lossy().into_owned();
 
-    let media_id = match &meta {
-        Some(m) => upsert_meta(db, m, Some(&base_str)).await?,
-        None => {
+    let media_id = match (&known, &meta) {
+        (Some((id, ..)), _) => {
+            sqlx::query("UPDATE OR IGNORE media SET path = COALESCE(path, ?) WHERE id = ?")
+                .bind(&base_str)
+                .bind(id)
+                .execute(db)
+                .await?;
+            *id
+        }
+        (None, Some(m)) => upsert_meta(db, m, Some(&base_str)).await?,
+        (None, None) => {
             let existing: Option<i64> = sqlx::query_scalar("SELECT id FROM media WHERE path = ?")
                 .bind(&base_str)
                 .fetch_optional(db)

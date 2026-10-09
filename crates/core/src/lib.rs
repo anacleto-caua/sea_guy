@@ -1,6 +1,7 @@
 //! sea_core: everything except the UI. No Tauri dependency so it can be reused
 //! from the desktop shell, a future Android build, or a CLI.
 
+pub mod automation;
 pub mod db;
 pub mod http;
 pub mod indexers;
@@ -51,7 +52,37 @@ impl Core {
         let player = Arc::new(player::Player::new(paths.data_dir.join("ipc"), shutdown.clone()));
         let core = Self { db, paths, http, torrents, player, library_lock: Arc::new(Mutex::new(())), shutdown };
         core.spawn_importer();
+        core.spawn_follower();
         Ok(core)
+    }
+
+    /// While the app is open, check followed shows every `follow_interval_min`.
+    fn spawn_follower(&self) {
+        let (db, http, torrents, token) = (self.db.clone(), self.http.clone(), self.torrents.clone(), self.shutdown.clone());
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(60));
+            let mut last: Option<std::time::Instant> = None;
+            loop {
+                tokio::select! {
+                    _ = token.cancelled() => break,
+                    _ = tick.tick() => {}
+                }
+                let Ok(s) = Settings::load(&db).await else { continue };
+                let every = Duration::from_secs(u64::from(s.follow_interval_min.max(5)) * 60);
+                if s.follow_interval_min == 0 || last.is_some_and(|t| t.elapsed() < every) {
+                    continue;
+                }
+                last = Some(std::time::Instant::now());
+                match run_follow_checks(&db, &http, &torrents).await {
+                    Ok(reports) => {
+                        for r in reports.iter().filter(|r| !r.grabbed.is_empty() || r.error.is_some()) {
+                            tracing::info!("follow {}: grabbed {:?} error {:?}", r.title, r.grabbed, r.error);
+                        }
+                    }
+                    Err(e) => tracing::warn!("follow check failed: {e:#}"),
+                }
+            }
+        });
     }
 
     /// Every 15s while the app is open, import finished downloads.
@@ -249,18 +280,37 @@ impl Core {
 
     /// Start downloading a release and remember it for library import.
     pub async fn download(&self, release_name: &str, magnet: &str) -> Result<DownloadInfo> {
-        let info = self.torrents.add(magnet).await?;
-        sqlx::query(
-            "INSERT INTO downloads (release_name, magnet, info_hash, state, save_path) VALUES (?, ?, ?, 'added', ?)
-             ON CONFLICT(info_hash) DO NOTHING",
-        )
-        .bind(release_name)
-        .bind(magnet)
-        .bind(&info.info_hash)
-        .bind(&info.path)
-        .execute(&self.db)
-        .await?;
-        Ok(info)
+        record_download(&self.db, &self.torrents, None, release_name, magnet).await
+    }
+
+    /// Check all followed shows for new episodes now.
+    pub async fn check_followed(&self) -> Result<Vec<automation::FollowReport>> {
+        run_follow_checks(&self.db, &self.http, &self.torrents).await
+    }
+
+    pub async fn set_followed(&self, media_id: i64, followed: bool) -> Result<()> {
+        sqlx::query("UPDATE media SET followed = ? WHERE id = ?")
+            .bind(followed)
+            .bind(media_id)
+            .execute(&self.db)
+            .await?;
+        Ok(())
+    }
+
+    /// Add a show that isn't on disk yet (from a metadata search), optionally following it.
+    pub async fn add_media(&self, source: MetaSource, kind: MediaKind, id: i64, follow: bool) -> Result<i64> {
+        let meta = match source {
+            MetaSource::Anilist => anilist::by_id(&self.http, id).await?,
+            MetaSource::Tmdb => tmdb::by_id(&self.http, &self.tmdb_key().await?, kind, id).await?,
+        };
+        let media_id = {
+            let _guard = self.library_lock.lock().await;
+            library::upsert_meta(&self.db, &meta, None).await?
+        };
+        if follow {
+            self.set_followed(media_id, true).await?;
+        }
+        Ok(media_id)
     }
 
     /// Token background tasks must select on; cancelled by [`Core::shutdown`].
@@ -286,4 +336,92 @@ impl Core {
         self.db.close().await;
         tracing::info!("sea_core shut down");
     }
+}
+
+async fn record_download(
+    db: &SqlitePool,
+    torrents: &TorrentEngine,
+    media_id: Option<i64>,
+    release_name: &str,
+    link: &str,
+) -> Result<DownloadInfo> {
+    let info = torrents.add(link).await?;
+    sqlx::query(
+        "INSERT INTO downloads (release_name, magnet, info_hash, state, save_path, media_id) VALUES (?, ?, ?, 'added', ?, ?)
+         ON CONFLICT(info_hash) DO UPDATE SET media_id = COALESCE(downloads.media_id, excluded.media_id)",
+    )
+    .bind(release_name)
+    .bind(link)
+    .bind(&info.info_hash)
+    .bind(&info.path)
+    .bind(media_id)
+    .execute(db)
+    .await?;
+    Ok(info)
+}
+
+/// Search every followed show and download missing episodes.
+async fn run_follow_checks(db: &SqlitePool, http: &http::Http, torrents: &TorrentEngine) -> Result<Vec<automation::FollowReport>> {
+    let profile = Settings::load(db).await?.profile;
+    type Row = (i64, String, String, Option<i64>, Option<String>);
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT id, title, alt_titles, total_episodes, status FROM media WHERE followed = 1 AND kind != 'movie'",
+    )
+    .fetch_all(db)
+    .await?;
+
+    let mut reports = Vec::new();
+    for (media_id, title, alt, total, status) in rows {
+        let mut titles = vec![title.clone()];
+        titles.extend(serde_json::from_str::<Vec<String>>(&alt).unwrap_or_default());
+        let target = automation::FollowTarget {
+            media_id,
+            titles,
+            total_episodes: total.and_then(|t| u32::try_from(t).ok()),
+            finished: status.as_deref() == Some("FINISHED"),
+        };
+        let mut report = automation::FollowReport { media_id, title: title.clone(), grabbed: vec![], error: None };
+
+        let have: std::collections::HashSet<u32> = sqlx::query_scalar::<_, i64>(
+            "SELECT number FROM episodes WHERE media_id = ? AND file_path IS NOT NULL
+             UNION SELECT episode FROM grabs WHERE media_id = ?",
+        )
+        .bind(media_id)
+        .bind(media_id)
+        .fetch_all(db)
+        .await?
+        .into_iter()
+        .filter_map(|n| u32::try_from(n).ok())
+        .collect();
+
+        let resp = indexers::search(http, &title, &profile).await;
+        if resp.results.is_empty() && !resp.errors.is_empty() {
+            report.error = Some(resp.errors.iter().map(|e| e.message.clone()).collect::<Vec<_>>().join("; "));
+        }
+        for grab in automation::pick_grabs(&target, &resp.results, &have, &profile) {
+            let r = &grab.result;
+            let Some(link) = r.magnet.as_deref().or(r.torrent_url.as_deref()) else { continue };
+            // Metadata for a magnet can take a while; don't let one dead torrent stall the rest.
+            let added = tokio::time::timeout(Duration::from_secs(120), record_download(db, torrents, Some(media_id), &r.title, link)).await;
+            match added {
+                Ok(Ok(info)) => {
+                    for ep in &grab.episodes {
+                        sqlx::query("INSERT OR IGNORE INTO grabs (media_id, episode, info_hash, release_name) VALUES (?, ?, ?, ?)")
+                            .bind(media_id)
+                            .bind(ep)
+                            .bind(&info.info_hash)
+                            .bind(&r.title)
+                            .execute(db)
+                            .await?;
+                    }
+                    report.grabbed.push(r.title.clone());
+                }
+                Ok(Err(e)) => report.error = Some(format!("{}: {e:#}", r.title)),
+                Err(_) => report.error = Some(format!("{}: timed out fetching torrent metadata", r.title)),
+            }
+        }
+        sqlx::query("UPDATE media SET last_checked = datetime('now') WHERE id = ?").bind(media_id).execute(db).await?;
+        reports.push(report);
+    }
+    Ok(reports)
 }

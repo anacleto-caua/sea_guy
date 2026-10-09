@@ -73,6 +73,11 @@
       <span>Import finished downloads into Anime/ and Movies/ automatically (hardlinked; torrents keep seeding)</span>
     </label>
 
+    <label>
+      <span>Check followed shows every (minutes) <small class="muted">only while the app is open · 0 = off</small></span>
+      <input type="number" min="0" bind:value={s.follow_interval_min} />
+    </label>
+
     <h2>Playback</h2>
     <label>
       <span>Audio languages <small class="muted">in order, e.g. jpn, eng</small></span>

@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use sea_core::automation::FollowReport;
 use sea_core::indexers::SearchResponse;
 use sea_core::library::{ImportResult, MediaDetail, MediaSummary, ScanReport};
 use sea_core::metadata::{MediaKind, MediaMeta, MetaSource};
@@ -160,6 +161,21 @@ async fn set_media_langs(
     core.set_media_langs(media_id, audio, subs).await.map_err(err)
 }
 
+#[tauri::command]
+async fn set_followed(core: State<'_, Core>, media_id: i64, followed: bool) -> CmdResult<()> {
+    core.set_followed(media_id, followed).await.map_err(err)
+}
+
+#[tauri::command]
+async fn add_media(core: State<'_, Core>, source: MetaSource, kind: MediaKind, id: i64, follow: bool) -> CmdResult<i64> {
+    core.add_media(source, kind, id, follow).await.map_err(err)
+}
+
+#[tauri::command]
+async fn check_followed(core: State<'_, Core>) -> CmdResult<Vec<FollowReport>> {
+    core.check_followed().await.map_err(err)
+}
+
 /// Which mpv would be used, for the Settings page.
 #[tauri::command]
 async fn mpv_location(core: State<'_, Core>) -> CmdResult<Option<String>> {
@@ -218,6 +234,9 @@ fn main() {
             set_watched,
             set_media_langs,
             mpv_location,
+            set_followed,
+            add_media,
+            check_followed,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build sea_guy");

@@ -32,6 +32,8 @@ pub struct Settings {
     pub auto_import: bool,
     /// Path to mpv; None = auto-detect.
     pub mpv_path: Option<String>,
+    /// Minutes between new-episode checks for followed shows; 0 = off.
+    pub follow_interval_min: u32,
 }
 
 impl Default for Settings {
@@ -52,6 +54,7 @@ impl Default for Settings {
             profile: Profile::default(),
             auto_import: true,
             mpv_path: None,
+            follow_interval_min: 30,
         }
     }
 }
