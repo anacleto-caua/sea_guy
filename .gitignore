@@ -5,4 +5,4 @@ node_modules/
 *.db-shm
 *.db-wal
 /.claude
-/crates/app/gen
+/crates/app/gen/schemas

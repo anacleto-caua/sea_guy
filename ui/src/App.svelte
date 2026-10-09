@@ -41,4 +41,20 @@
   nav button { text-align: left; background: none; border: 1px solid transparent; }
   nav button.active { background: var(--panel-2); border-color: var(--border); }
   main { overflow: auto; padding: 24px 28px; }
+
+  /* Phones: tabs along the bottom, content full width. */
+  @media (max-width: 700px) {
+    .shell { grid-template-columns: 1fr; grid-template-rows: 1fr auto; }
+    nav {
+      grid-row: 2;
+      flex-direction: row;
+      justify-content: space-around;
+      padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
+      border-right: none;
+      border-top: 1px solid var(--border);
+    }
+    .brand { display: none; }
+    nav button { text-align: center; flex: 1; padding: 8px 4px; }
+    main { padding: 16px; }
+  }
 </style>

@@ -48,7 +48,12 @@ impl Core {
         let db = db::open(&paths.db_file()).await?;
         let shutdown = CancellationToken::new();
         let http = Arc::new(http::Http::new(db.clone(), shutdown.clone())?);
-        let settings = Settings::load(&db).await?;
+        let mut settings = Settings::load(&db).await?;
+        // No home dir (Android) gives a relative default; anchor it in our data dir.
+        if settings.library_dir.is_relative() {
+            settings.library_dir = paths.data_dir.join(&settings.library_dir);
+            settings.save(&db).await?;
+        }
         let torrents = TorrentEngine::start(EngineConfig::from_settings(paths.torrent_state_dir(), &settings), shutdown.clone());
         let player = Arc::new(player::Player::new(paths.data_dir.join("ipc"), shutdown.clone()));
         let core = Self { db, paths, http, torrents, player, library_lock: Arc::new(Mutex::new(())), shutdown };

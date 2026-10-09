@@ -218,4 +218,13 @@
   .file span:first-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .resume { flex: 0 0 auto; font-size: 12px; }
   .small { padding: 3px 10px; font-size: 12px; }
+
+  @media (max-width: 700px) {
+    .banner { display: none; }
+    .hero { flex-direction: column; gap: 12px; }
+    .cover { flex: none; }
+    .cover img, .ph { width: 120px; }
+    .info { padding-top: 0; }
+    .eps li { flex-wrap: wrap; }
+  }
 </style>
