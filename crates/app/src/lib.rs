@@ -129,15 +129,67 @@ async fn set_match(
 }
 
 #[tauri::command]
-async fn play_episode(core: State<'_, Core>, episode_id: i64) -> CmdResult<()> {
-    core.play_episode(episode_id).await.map_err(err)
+async fn play_episode(app: tauri::AppHandle, core: State<'_, Core>, episode_id: i64) -> CmdResult<()> {
+    start_playback(&app, &core, episode_id).await
 }
 
 /// Play the first unwatched episode; errors if everything is watched.
 #[tauri::command]
-async fn play_next(core: State<'_, Core>, media_id: i64) -> CmdResult<()> {
+async fn play_next(app: tauri::AppHandle, core: State<'_, Core>, media_id: i64) -> CmdResult<()> {
     let ep = core.next_episode(media_id).await.map_err(err)?.ok_or("nothing left to watch")?;
-    core.play_episode(ep).await.map_err(err)
+    start_playback(&app, &core, ep).await
+}
+
+/// Desktop: our own mpv with progress tracking. Android: hand the file to an
+/// installed player (mpv-android, VLC...); progress there isn't reported back.
+async fn start_playback(app: &tauri::AppHandle, core: &Core, episode_id: i64) -> CmdResult<()> {
+    #[cfg(target_os = "android")]
+    {
+        let (req, _) = core.play_request(episode_id, Vec::new()).await.map_err(err)?;
+        let args = android::OpenVideo {
+            path: req.target,
+            title: Some(req.title),
+            position_ms: (req.start_s * 1000.0) as i64,
+        };
+        app.state::<android::Player>()
+            .0
+            .run_mobile_plugin::<serde_json::Value>("openVideo", args)
+            .map(|_| ())
+            .map_err(err)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        core.play_episode(episode_id).await.map_err(err)
+    }
+}
+
+#[cfg(target_os = "android")]
+mod android {
+    use serde::Serialize;
+    use tauri::plugin::{Builder, PluginHandle, TauriPlugin};
+    use tauri::Manager;
+
+    /// Handle to `PlayerPlugin.kt` in the generated Android project.
+    pub struct Player(pub PluginHandle<tauri::Wry>);
+
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct OpenVideo {
+        pub path: String,
+        pub title: Option<String>,
+        pub position_ms: i64,
+    }
+
+    pub fn init() -> TauriPlugin<tauri::Wry> {
+        Builder::new("seaplayer")
+            .setup(|app, api| {
+                let handle = api.register_android_plugin("dev.anacleto.seaguy", "PlayerPlugin")?;
+                app.manage(Player(handle));
+                Ok(())
+            })
+            .build()
+    }
 }
 
 #[tauri::command]
@@ -194,6 +246,9 @@ async fn download_subtitle(core: State<'_, Core>, episode_id: i64, file_id: i64,
 /// Which mpv would be used, for the Settings page.
 #[tauri::command]
 async fn mpv_location(core: State<'_, Core>) -> CmdResult<Option<String>> {
+    if cfg!(target_os = "android") {
+        return Ok(Some("your installed video player app (mpv-android recommended)".into()));
+    }
     let s = core.settings().await.map_err(err)?;
     Ok(find_mpv(s.mpv_path.as_deref()).map(|p| p.display().to_string()))
 }
@@ -222,15 +277,20 @@ fn app_paths(_app: &tauri::App) -> tauri::Result<AppPaths> {
     Ok(AppPaths::detect())
 }
 
+/// `<dataDir>/files` is Android's filesDir: the one place our FileProvider can
+/// share, so the library lives there and videos can be opened by other apps.
 #[cfg(mobile)]
 fn app_paths(app: &tauri::App) -> tauri::Result<AppPaths> {
     use tauri::Manager as _;
-    Ok(AppPaths::at(app.path().app_data_dir()?))
+    Ok(AppPaths::at(app.path().app_data_dir()?.join("files")))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(android::init());
+    let app = builder
         .setup(|app| {
             let core = tauri::async_runtime::block_on(Core::start(app_paths(app)?))?;
             app.manage(core);

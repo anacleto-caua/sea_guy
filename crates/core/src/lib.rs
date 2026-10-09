@@ -170,6 +170,18 @@ impl Core {
     }
 
     pub async fn play_episode_with(&self, episode_id: i64, extra_args: Vec<String>) -> Result<()> {
+        let s = self.settings().await?;
+        let mpv = player::find_mpv(s.mpv_path.as_deref())
+            .ok_or_else(|| anyhow::anyhow!("mpv not found; install it or set its path in Settings"))?;
+        let (req, media_id) = self.play_request(episode_id, extra_args).await?;
+        let rx = self.player.play(&mpv, req, Some(episode_id), Some(media_id)).await?;
+        self.track_progress(episode_id, rx);
+        Ok(())
+    }
+
+    /// What to play for an episode: file, resume point, label and languages
+    /// (show override or Settings). Also used for players we don't control.
+    pub async fn play_request(&self, episode_id: i64, extra_args: Vec<String>) -> Result<(player::PlayRequest, i64)> {
         type Row = (Option<String>, f64, bool, i64, Option<i64>, i64, String, String, Option<String>, Option<String>);
         let row: Option<Row> = sqlx::query_as(
             "SELECT e.file_path, e.position_s, e.watched, e.number, e.season, m.id, m.title, m.kind, m.audio_langs, m.sub_langs
@@ -184,8 +196,6 @@ impl Core {
         let file = file.filter(|f| std::path::Path::new(f).exists()).ok_or_else(|| anyhow::anyhow!("file is missing on disk"))?;
 
         let s = self.settings().await?;
-        let mpv = player::find_mpv(s.mpv_path.as_deref())
-            .ok_or_else(|| anyhow::anyhow!("mpv not found; install it or set its path in Settings"))?;
         let langs = |own: Option<String>, global: &[String]| -> Vec<String> {
             match own.filter(|o| !o.trim().is_empty()) {
                 Some(o) => o.split(',').map(|x| x.trim().to_lowercase()).filter(|x| !x.is_empty()).collect(),
@@ -206,8 +216,11 @@ impl Core {
             sub_langs: langs(subs, &s.sub_langs),
             extra_args,
         };
-        let mut rx = self.player.play(&mpv, req, Some(episode_id), Some(media_id)).await?;
+        Ok((req, media_id))
+    }
 
+    /// Persist progress/watched state from player events.
+    fn track_progress(&self, episode_id: i64, mut rx: tokio::sync::mpsc::Receiver<player::PlayerEvent>) {
         let db = self.db.clone();
         tokio::spawn(async move {
             while let Some(ev) = rx.recv().await {
@@ -236,7 +249,6 @@ impl Core {
                 }
             }
         });
-        Ok(())
     }
 
     /// First unwatched episode with a file: what "Continue" plays.
