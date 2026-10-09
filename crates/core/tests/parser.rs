@@ -39,6 +39,17 @@ fn local_library_names() {
 }
 
 #[test]
+fn pack_suffixes_leave_the_title() {
+    assert_eq!(parse("Chobits + Bonus Episodes").title, "Chobits");
+    assert_eq!(parse("Some Show & Specials").title, "Some Show");
+    assert_eq!(parse("Some Show with OVAs (2004)").title, "Some Show");
+    assert_eq!(parse("Some Show + Movie [1080p]").title, "Some Show");
+    // Only after a separator: the words alone are part of the title.
+    assert_eq!(parse("Bonus Family").title, "Bonus Family");
+    assert_eq!(parse("Movie Night & Friends").title, "Movie Night & Friends");
+}
+
+#[test]
 fn fansub_episodes() {
     let r = parse("[SubsPlease] Sousou no Frieren - 05 (1080p) [ABCD1234].mkv");
     assert_eq!(r.title, "Sousou no Frieren");

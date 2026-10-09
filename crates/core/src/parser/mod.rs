@@ -92,6 +92,11 @@ re!(BIT_DEPTH, r"(?i)\b(10|8)[ -]?bits?\b|\b(Hi10P?)\b");
 re!(AUDIO, r"(?i)\b(FLAC|AAC(?:\d\.\d)?|E-?AC-?3|AC-?3|DDP?(?:\s?\d\.\d)?|DTS(?:-HD(?: MA)?)?|TrueHD|Opus|MP3)\b");
 re!(DUAL_AUDIO, r"(?i)\b(dual[ -]?audio|multi[ -]?audio|dual)\b");
 re!(BATCH, r"(?i)\b(batch|complete)\b");
+// Pack suffixes on folder names: "Show + Bonus Episodes", "Show & Specials", "Show with OVAs".
+re!(
+    EXTRAS_SUFFIX,
+    r"(?i)\s(?:\+|&|with|w/)\s*(?:the\s+)?(?:all\s+)?(?:bonus|extras?|specials?|ovas?|oads?|onas?|movies?|recaps?)(?:\s+(?:episodes?|eps?|features?|content))?\b"
+);
 re!(CHECKSUM, r"\[([0-9A-Fa-f]{8})\]");
 
 const EXTENSIONS: &[&str] = &["mkv", "mp4", "avi", "m4v", "webm", "ts", "torrent"];
@@ -197,7 +202,7 @@ pub fn parse(name: &str) -> Release {
 
     // Title: everything in `rest` before the first metadata token or bracket.
     let mut end = rest.find(['[', '(']).unwrap_or(rest.len());
-    for re in [&*SXXEYY, &*SEASON, &*WORD_EP, &*RESOLUTION, &*SOURCE, &*VIDEO_CODEC, &*BIT_DEPTH, &*AUDIO, &*DUAL_AUDIO, &*BATCH] {
+    for re in [&*SXXEYY, &*SEASON, &*WORD_EP, &*RESOLUTION, &*SOURCE, &*VIDEO_CODEC, &*BIT_DEPTH, &*AUDIO, &*DUAL_AUDIO, &*BATCH, &*EXTRAS_SUFFIX] {
         if let Some(m) = re.find(&rest) {
             end = end.min(m.start());
         }
