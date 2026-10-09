@@ -38,9 +38,10 @@
   <form onsubmit={(e) => { e.preventDefault(); search(); }}>
     <select bind:value={source}>
       <option value="anilist">AniList (anime)</option>
+      <option value="imdb">IMDb (no key)</option>
       <option value="tmdb">TMDB</option>
     </select>
-    {#if source === "tmdb"}
+    {#if source !== "anilist"}
       <select bind:value={kind}>
         <option value="series">TV series</option>
         <option value="movie">Movie</option>

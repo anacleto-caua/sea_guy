@@ -21,7 +21,8 @@ A single-process media app: search torrent indexers → download (librqbit) → 
   - `NDK_HOME=%LOCALAPPDATA%\Android\Sdk\ndk\27.2.12479018`
   - `JAVA_HOME=C:\Program Files\Android\Android Studio\jbr`
 - mpv is at `~/scoop/apps/mpv/current/mpv.exe` (`player::find_mpv` checks there).
-- The user's real library is `C:\Users\Anacleto\media`. Read-only checks only (see `live_scan` test); never write there from tests.
+- The user's old library is `C:\Users\Anacleto\media` (also watchtrack's folder; they migrate it themselves). sea_guy's library is `C:\Users\Anacleto\Videos\sea_guy`. Read-only checks only on either (see `live_scan`); never write there from tests. `Core::start` with `AppPaths::at` (tests, portable) defaults the library to `<data>/media` on first run, so tests never touch the real one.
+- App state: `%APPDATA%\sea_guy\data`. `data.old-2026-10-09` next to it is the pre-reset state (old library rows, Chobits watch history); keep it until the user says otherwise.
 
 ## Commands
 
@@ -35,7 +36,7 @@ npx tauri build                                # release exe + MSI/NSIS
 npx tauri android build --debug --apk --target aarch64
 ```
 
-Live tests worth knowing: `indexers live_search`, `public_indexers live_movie_search`, `library live_anilist_matches` / `live_scan` (needs `SEA_LIBRARY`), `torrent live_download` (Big Buck Bunny, CC-BY), `automation live_dry_run` (needs `SEA_FOLLOW`, searches only), `subs live_search` (needs `SEA_OPENSUBTITLES_KEY`). Player tests drive real mpv with `av://lavfi:testsrc` and skip if mpv is missing.
+Live tests worth knowing: `indexers live_search`, `public_indexers live_movie_search`, `library live_anilist_matches` / `live_scan` (needs `SEA_LIBRARY`), `torrent live_download` (Big Buck Bunny, CC-BY), `automation live_dry_run` (needs `SEA_FOLLOW`, searches only), `subs live_search` (needs `SEA_OPENSUBTITLES_KEY`), `watchlist live_cinemeta_matches`. `torrent live_download` also checks `content_path`. Player tests drive real mpv with `av://lavfi:testsrc` and skip if mpv is missing.
 
 Before committing: clippy clean, `npm run check` clean, `cargo test -p sea_core` green.
 
@@ -44,9 +45,12 @@ Before committing: clippy clean, `npm run check` clean, `cargo test -p sea_core`
 ```
 crates/core (sea_core)   no Tauri dependency; reusable on Android/CLI/tests
   lib.rs        Core: owns db, http, torrents, player; start/shutdown; background
-                loops (importer every 15s, follower every N min); play/download/follow APIs
+                loops (importer every 15s + quiet library rescan every 10 min, follower
+                every N min, stats every 5s); play/download/follow/watch-later APIs;
+                DownloadView = DownloadInfo + lifetime totals + import status
   settings.rs   Settings (JSON in `settings` table, #[serde(default)] so new fields are safe)
-  db.rs + migrations/   SQLite via sqlx, embedded migrations (0001 init, 0002 library, 0003 automation)
+  db.rs + migrations/   SQLite via sqlx, embedded migrations (0001 init, 0002 library, 0003 automation,
+                0004 extras/imdb/watchlist/transfer totals)
   http.rs       shared reqwest client: per-bucket rate limit, SQLite response cache, cancellable
   parser/       release-name parser (regex heuristics)
   indexers/     nyaa (RSS), animetosho (JSON), public.rs (YTS, apibay, Knaben, BitSearch,
@@ -54,8 +58,11 @@ crates/core (sea_core)   no Tauri dependency; reusable on Android/CLI/tests
   scoring.rs    Profile + score() (None = filtered: blocked group, over size cap)
   torrent.rs    TorrentEngine over librqbit + VPN guard loop (2s)
   net.rs        interface listing/checks (if-addrs)
-  metadata/     AniList GraphQL, TMDB; title similarity (bigram Dice) and best_match
-  library.rs    discover/analyze folders, scan, assign/upsert meta, import_finished
+  metadata/     AniList GraphQL, Cinemeta (IMDb ids, no key), TMDB; title similarity
+                (bigram Dice, accents folded) and best_match
+  library.rs    discover/analyze folders, scan / scan_quiet, assign/upsert meta, import_finished;
+                extras = episodes with season 0 + label (recaps, OVAs, single-file compilations)
+  watchlist.rs  Watch later: saved_releases attached to a media row (media.watchlist = 1)
   automation.rs follow rules: release_matches, pick_grabs
   player.rs     mpv child process + JSON IPC (named pipe / unix socket)
   subs.rs       OpenSubtitles v1, moviehash, language mapping
@@ -69,7 +76,7 @@ ui/src          App.svelte (tabs), routes/{Search,Library,Downloads,Settings}, l
 
 ### Data flow
 
-Search → `indexers::search(http, query, profile, scope, sources)` → Download → `record_download` (row in `downloads`, optional `media_id`) → librqbit → importer sees Seeding → `library::import_finished` (uses `downloads.media_id` if set, else matches by title) → hardlinks + `episodes` rows → Play → `play_request` → mpv (desktop) or `PlayerPlugin.openVideo` (Android) → progress written back to `episodes`.
+Search → `indexers::search(http, query, profile, scope, sources)` → Download (or ☆ Later → `watchlist::save`, downloaded later via `download_saved`) → `record_download` (row in `downloads`, optional `media_id`) → librqbit → importer sees Seeding → `library::import_finished` (reads `DownloadInfo.content_path`; uses `downloads.media_id` if set, else matches by title) → hardlinks + `episodes` rows → Play → `play_request` → mpv (desktop) or `PlayerPlugin.openVideo` (Android) → progress written back to `episodes`.
 
 ## Conventions
 
@@ -81,12 +88,16 @@ Search → `indexers::search(http, query, profile, scope, sources)` → Download
 - **New table/column:** add a new numbered migration; never edit an applied one.
 - **Tauri commands** return `Result<T, String>` via `err()`; register in `generate_handler!` and add a typed wrapper in `api.ts` (args camelCase on the JS side).
 - **Svelte 5 runes** (`$state`, `$derived`, `$props`); use `untrack` when seeding state from props once.
+- **All pages stay mounted** (App.svelte hides inactive ones) so state survives tab switches; every page takes an `active` prop and only polls while active.
 - Match the surrounding style: short doc comments explaining *why*, no comment noise.
 - Commits end with the Co-Authored-By trailer the session specifies.
 
 ## Pitfalls already hit
 
 - `TorrentStatsState` has no `PartialEq` → use `matches!`.
+- librqbit's `output_folder()` for a multi-file torrent is already `<downloads>/<name>`; a single-file torrent's file is `<output_folder>/<file>`. Use `DownloadInfo.content_path`, never `path.join(name)` (that bug broke every import until 2026-10-09).
+- librqbit's `uploaded_bytes`/`fetched_bytes` reset whenever a torrent (re)starts; lifetime totals live in `downloads.uploaded_total` etc. (Core stats loop), and the seed ratio is enforced there.
+- Bash heredocs containing backticks or backslashes get mangled in this tool environment; write patch scripts to the scratchpad or use Edit.
 - librqbit can't bind to a network device on Windows (`BindDeviceNotSupported`); the guard loop is the kill switch there.
 - mpv IPC pipe names must be unique per process (global counter), not per `Player`.
 - AniList sequels: compare against titles with season words stripped (`strip_season_words`), or season-1 entries win.
@@ -99,4 +110,5 @@ Search → `indexers::search(http, query, profile, scope, sources)` → Download
 
 - Android: not run on a real device yet; language prefs/progress not passed to external players.
 - OpenSubtitles and Torznab never tested against live services.
+- UPnP port forwarding not verified on the user's router.
 - Parser: a title ending in a number can be read as an episode.

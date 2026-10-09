@@ -5,8 +5,9 @@ use sea_core::library::{ImportResult, MediaDetail, MediaSummary, ScanReport};
 use sea_core::metadata::{MediaKind, MediaMeta, MetaSource};
 use sea_core::player::{find_mpv, NowPlaying};
 use sea_core::subs::SubtitleHit;
-use sea_core::torrent::{DownloadInfo, EngineStatus};
-use sea_core::{net, parser, paths::AppPaths, Core, Settings};
+use sea_core::torrent::{DownloadInfo, EngineStatus, SessionInfo};
+use sea_core::watchlist::SaveRequest;
+use sea_core::{net, parser, paths::AppPaths, Core, DownloadView, Settings};
 use serde::Serialize;
 use tauri::{Manager, RunEvent, State};
 
@@ -63,8 +64,48 @@ async fn download(core: State<'_, Core>, release_name: String, magnet: String) -
 }
 
 #[tauri::command]
-async fn list_downloads(core: State<'_, Core>) -> CmdResult<Vec<DownloadInfo>> {
-    Ok(core.torrents.list().await)
+async fn list_downloads(core: State<'_, Core>) -> CmdResult<Vec<DownloadView>> {
+    core.downloads().await.map_err(err)
+}
+
+#[tauri::command]
+async fn session_info(core: State<'_, Core>) -> CmdResult<Option<SessionInfo>> {
+    Ok(core.torrents.session_info().await)
+}
+
+#[tauri::command]
+async fn pause_all(core: State<'_, Core>) -> CmdResult<usize> {
+    core.torrents.pause_all().await.map_err(err)
+}
+
+#[tauri::command]
+async fn resume_all(core: State<'_, Core>) -> CmdResult<usize> {
+    core.torrents.resume_all().await.map_err(err)
+}
+
+#[tauri::command]
+async fn retry_import(core: State<'_, Core>, info_hash: String) -> CmdResult<()> {
+    core.retry_import(&info_hash).await.map_err(err)
+}
+
+#[tauri::command]
+async fn save_for_later(core: State<'_, Core>, release: SaveRequest, scope: Option<Scope>) -> CmdResult<i64> {
+    core.save_for_later(&release, scope.unwrap_or_default()).await.map_err(err)
+}
+
+#[tauri::command]
+async fn download_saved(core: State<'_, Core>, saved_id: i64) -> CmdResult<DownloadInfo> {
+    core.download_saved(saved_id).await.map_err(err)
+}
+
+#[tauri::command]
+async fn remove_saved(core: State<'_, Core>, saved_id: i64) -> CmdResult<()> {
+    core.remove_saved(saved_id).await.map_err(err)
+}
+
+#[tauri::command]
+async fn set_watch_later(core: State<'_, Core>, media_id: i64, on: bool) -> CmdResult<()> {
+    core.set_watch_later(media_id, on).await.map_err(err)
 }
 
 #[tauri::command]
@@ -376,6 +417,14 @@ pub fn run() {
             test_torznab,
             find_subtitles,
             download_subtitle,
+            session_info,
+            pause_all,
+            resume_all,
+            retry_import,
+            save_for_later,
+            download_saved,
+            remove_saved,
+            set_watch_later,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build sea_guy");

@@ -2,6 +2,9 @@
   import { api, type AppInfo, type IndexerId, type NetInterface, type Settings } from "../lib/api";
   import TorznabEditor from "../lib/TorznabEditor.svelte";
 
+  // Unused: the form keeps unsaved edits across tab switches.
+  let { active: _active = true }: { active?: boolean } = $props();
+
   let s = $state<Settings | null>(null);
   let info = $state<AppInfo | null>(null);
   let interfaces = $state<NetInterface[]>([]);
@@ -212,13 +215,17 @@
       <input type="number" min="0" step="0.1" bind:value={s.seed_ratio} />
     </label>
     <label class="check">
+      <input type="checkbox" bind:checked={s.upnp} />
+      <span>Open the torrent port on the router (UPnP) so peers can connect and seeding works · skipped while a VPN adapter is set</span>
+    </label>
+    <label class="check">
       <input type="checkbox" bind:checked={s.keep_in_tray} />
       <span>Keep running in tray while downloads are active (otherwise closing the window stops everything)</span>
     </label>
 
     <h2>Metadata</h2>
     <label>
-      <span>TMDB API key <small class="muted">needed for movies</small></span>
+      <span>TMDB API key <small class="muted">optional · movies and TV are matched via IMDb (Cinemeta) without it</small></span>
       <input bind:value={s.tmdb_api_key} type="password" />
     </label>
 

@@ -43,6 +43,8 @@ pub struct Settings {
     pub torznab: Vec<TorznabIndexer>,
     /// Built-in sources the user switched off.
     pub disabled_indexers: Vec<IndexerId>,
+    /// Forward the torrent port on the router via UPnP (ignored with a VPN interface set).
+    pub upnp: bool,
 }
 
 impl Settings {
@@ -53,8 +55,9 @@ impl Settings {
 
 impl Default for Settings {
     fn default() -> Self {
+        // A folder of our own: never share one with other tools' downloads.
         let library_dir = directories::UserDirs::new()
-            .map(|d| d.home_dir().join("media"))
+            .map(|d| d.video_dir().unwrap_or(d.home_dir()).join("sea_guy"))
             .unwrap_or_else(|| PathBuf::from("media"));
         Self {
             library_dir,
@@ -74,6 +77,7 @@ impl Default for Settings {
             movie_profile: Profile::movies(),
             torznab: Vec::new(),
             disabled_indexers: Vec::new(),
+            upnp: true,
         }
     }
 }
@@ -88,6 +92,12 @@ impl Settings {
             Some((json,)) => serde_json::from_str(&json)?,
             None => Self::default(),
         })
+    }
+
+    /// False until settings are saved the first time.
+    pub async fn exists(db: &SqlitePool) -> Result<bool> {
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM settings WHERE key = ?").bind(KEY).fetch_one(db).await?;
+        Ok(n > 0)
     }
 
     pub async fn save(&self, db: &SqlitePool) -> Result<()> {

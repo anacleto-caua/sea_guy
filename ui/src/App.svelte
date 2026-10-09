@@ -5,14 +5,13 @@
   import SettingsPage from "./routes/Settings.svelte";
 
   const pages = [
-    { id: "search", label: "Search", component: Search },
     { id: "library", label: "Library", component: Library },
+    { id: "search", label: "Search", component: Search },
     { id: "downloads", label: "Downloads", component: Downloads },
     { id: "settings", label: "Settings", component: SettingsPage },
   ] as const;
 
-  let current = $state<(typeof pages)[number]["id"]>("search");
-  const Page = $derived(pages.find((p) => p.id === current)!.component);
+  let current = $state<(typeof pages)[number]["id"]>("library");
 </script>
 
 <div class="shell">
@@ -22,9 +21,12 @@
       <button class:active={current === p.id} onclick={() => (current = p.id)}>{p.label}</button>
     {/each}
   </nav>
-  <main>
-    <Page />
-  </main>
+  <!-- Every page stays mounted so switching tabs keeps searches, filters and scroll. -->
+  {#each pages as p (p.id)}
+    <main hidden={current !== p.id}>
+      <p.component active={current === p.id} />
+    </main>
+  {/each}
 </div>
 
 <style>
@@ -41,6 +43,7 @@
   nav button { text-align: left; background: none; border: 1px solid transparent; }
   nav button.active { background: var(--panel-2); border-color: var(--border); }
   main { overflow: auto; padding: 24px 28px; }
+  main[hidden] { display: none; }
 
   /* Phones: tabs along the bottom, content full width. */
   @media (max-width: 700px) {

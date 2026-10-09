@@ -1,10 +1,10 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
-  import { api, formatTime, type EpisodeRow, type MediaDetail, type NowPlaying } from "./api";
+  import { api, formatSize, formatTime, type EpisodeRow, type MediaDetail, type NowPlaying } from "./api";
   import FixMatch from "./FixMatch.svelte";
   import SubsPanel from "./SubsPanel.svelte";
 
-  let { id, onback }: { id: number; onback: () => void } = $props();
+  let { id, onback, active = true }: { id: number; onback: () => void; active?: boolean } = $props();
 
   let m = $state<MediaDetail | null>(null);
   let error = $state("");
@@ -34,11 +34,14 @@
     }
   }
 
-  // While mpv is open, refresh now-playing; reload once it closes so progress shows.
+  // While mpv is open, refresh now-playing; reload once it closes so progress
+  // shows. New episodes (imports) are picked up every few seconds too.
+  let ticks = 0;
   async function poll() {
+    if (!active) return;
     const was = playing;
     playing = await api.nowPlaying().catch(() => null);
-    if (was && !playing && m) load(m.id);
+    if ((was && !playing && m) || (++ticks % 3 === 0 && m && !editingLangs)) load(m!.id);
   }
   const timer = setInterval(poll, 2000);
   onDestroy(() => clearInterval(timer));
@@ -53,9 +56,27 @@
   const fileName = (p: string) => p.split(/[\\/]/).pop() ?? p;
   const folderOf = (p: string) => p.replace(/[\\/][^\\/]*$/, "");
   const label = (e: EpisodeRow) =>
-    m?.kind === "movie" ? "Movie" : `${e.season && e.season > 1 ? `S${e.season} ` : ""}E${e.number}`;
+    e.season === 0
+      ? `SP${e.number}`
+      : m?.kind === "movie"
+        ? "Movie"
+        : `${e.season && e.season > 1 ? `S${e.season} ` : ""}E${e.number}`;
 
-  const next = $derived(m?.episodes.find((e) => !e.watched && e.file_path) ?? null);
+  const episodes = $derived(m?.episodes.filter((e) => e.season !== 0) ?? []);
+  const extras = $derived(m?.episodes.filter((e) => e.season === 0) ?? []);
+  const next = $derived(
+    episodes.find((e) => !e.watched && e.file_path) ?? extras.find((e) => !e.watched && e.file_path) ?? null,
+  );
+  let busySaved = $state<number | null>(null);
+
+  async function grabSaved(savedId: number) {
+    busySaved = savedId;
+    await run(async () => {
+      await api.downloadSaved(savedId);
+    });
+    busySaved = null;
+    if (m) load(m.id);
+  }
   const playingHere = $derived(playing?.media_id === m?.id ? playing : null);
 
   load();
@@ -114,6 +135,17 @@
             {m.followed ? "★ Following" : "☆ Follow"}
           </button>
         {/if}
+        <button
+          class:following={m.watchlist}
+          title="Keep it on the Watch later list"
+          onclick={() => run(() => api.setWatchLater(m!.id, !m!.watchlist)).then(() => {
+            // An entry that only existed for the list is gone after removing it.
+            if (m!.watchlist && !m!.path && !m!.episodes.length && !m!.followed) onback();
+            else load(m!.id);
+          })}
+        >
+          {m.watchlist ? "☆ On Watch later" : "☆ Watch later"}
+        </button>
         <button onclick={() => (editingLangs = !editingLangs)}>Languages</button>
         <button onclick={() => (fixing = !fixing)}>{fixing ? "Cancel" : "Fix match"}</button>
         {#if m.path}<button onclick={() => api.openPath(m!.path!)}>Open folder</button>{/if}
@@ -145,37 +177,65 @@
     <FixMatch media={m} ondone={(d) => { m = d; fixing = false; }} />
   {/if}
 
-  <h2>{m.kind === "movie" ? "File" : "Episodes"}</h2>
+  {#if m.saved.length}
+    <h2>Saved for later</h2>
+    <ul class="saved">
+      {#each m.saved as r (r.id)}
+        <li>
+          <div class="file">
+            <span title={r.title}>{r.title}</span>
+            <span class="muted">{[formatSize(r.size_bytes), r.seeders != null ? `▲ ${r.seeders}` : null, r.indexer_name].filter(Boolean).join(" · ")}</span>
+          </div>
+          <button class="small primary" disabled={busySaved === r.id} onclick={() => grabSaved(r.id)}>
+            {busySaved === r.id ? "Fetching…" : "Download"}
+          </button>
+          <button class="small" onclick={() => run(() => api.removeSaved(r.id)).then(() => load(m!.id))}>Remove</button>
+        </li>
+      {/each}
+    </ul>
+  {/if}
+
+  {#if episodes.length || !extras.length}
+    <h2>{m.kind === "movie" ? "File" : "Episodes"}</h2>
+  {/if}
   {#if m.episodes.length === 0}
     <p class="muted">No files yet.</p>
   {/if}
-  <ul class="eps">
-    {#each m.episodes as e (e.id)}
-      {@const isPlaying = playing?.episode_id === e.id}
-      <li class:missing={!e.file_path} class:watched={e.watched} class:playing={isPlaying}>
-        <button class="play" title="Play" disabled={!e.file_path} onclick={() => run(() => api.playEpisode(e.id))}>
-          {isPlaying ? "♪" : "▶"}
-        </button>
-        <span class="num">{label(e)}</span>
-        <div class="file">
-          <span title={e.file_path ?? ""}>{e.file_path ? fileName(e.file_path) : "missing"}</span>
-          {#if !e.watched && e.position_s > 5}
-            <span class="resume muted">at {formatTime(e.position_s)}</span>
-          {/if}
-        </div>
-        <button class="small" onclick={() => run(() => api.setWatched(e.id, !e.watched)).then(() => load(m!.id))}>
-          {e.watched ? "✓ Watched" : "Mark watched"}
-        </button>
-        {#if e.file_path}
-          <button class="small" onclick={() => (subsFor = subsFor === e.id ? null : e.id)}>Subs</button>
-          <button class="small" onclick={() => api.openPath(folderOf(e.file_path!))}>Folder</button>
+  {#snippet row(e: EpisodeRow)}
+    {@const isPlaying = playing?.episode_id === e.id}
+    <li class:missing={!e.file_path} class:watched={e.watched} class:playing={isPlaying}>
+      <button class="play" title="Play" disabled={!e.file_path} onclick={() => run(() => api.playEpisode(e.id))}>
+        {isPlaying ? "♪" : "▶"}
+      </button>
+      <span class="num">{label(e)}</span>
+      <div class="file">
+        {#if e.label}<span class="xlabel" title={e.file_path ?? ""}>{e.label}</span>{/if}
+        <span class:muted={!!e.label} title={e.file_path ?? ""}>{e.file_path ? fileName(e.file_path) : "missing"}</span>
+        {#if !e.watched && e.position_s > 5}
+          <span class="resume muted">at {formatTime(e.position_s)}</span>
         {/if}
-      </li>
-      {#if subsFor === e.id}
-        <SubsPanel episodeId={e.id} onclose={() => (subsFor = null)} />
+      </div>
+      <button class="small" onclick={() => run(() => api.setWatched(e.id, !e.watched)).then(() => load(m!.id))}>
+        {e.watched ? "✓ Watched" : "Mark watched"}
+      </button>
+      {#if e.file_path}
+        <button class="small" onclick={() => (subsFor = subsFor === e.id ? null : e.id)}>Subs</button>
+        <button class="small" onclick={() => api.openPath(folderOf(e.file_path!))}>Folder</button>
       {/if}
-    {/each}
+    </li>
+    {#if subsFor === e.id}
+      <SubsPanel episodeId={e.id} onclose={() => (subsFor = null)} />
+    {/if}
+  {/snippet}
+  <ul class="eps">
+    {#each episodes as e (e.id)}{@render row(e)}{/each}
   </ul>
+  {#if extras.length}
+    <h2>Specials & extras <small class="muted">recaps, OVAs, bonus files</small></h2>
+    <ul class="eps">
+      {#each extras as e (e.id)}{@render row(e)}{/each}
+    </ul>
+  {/if}
 {/if}
 
 <style>
@@ -215,8 +275,17 @@
   .play { width: 32px; height: 32px; padding: 0; border-radius: 50%; color: var(--accent); }
   .num { font-weight: 600; color: var(--accent); min-width: 50px; }
   .file { flex: 1; min-width: 0; display: flex; gap: 8px; font-size: 13px; }
-  .file span:first-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .file span:not(.resume):not(.xlabel) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .resume { flex: 0 0 auto; font-size: 12px; }
+  .xlabel { flex: 0 0 auto; font-weight: 600; }
+  .saved { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 4px; max-width: 900px; }
+  .saved li {
+    display: flex; gap: 10px; align-items: center;
+    background: var(--panel); border: 1px dashed var(--border); border-radius: 6px; padding: 6px 12px;
+  }
+  .saved .file { flex-direction: column; gap: 2px; }
+  .saved .file span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  h2 small { font-size: 12px; font-weight: 400; margin-left: 6px; }
   .small { padding: 3px 10px; font-size: 12px; }
 
   @media (max-width: 700px) {

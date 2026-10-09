@@ -10,7 +10,7 @@ use serde::Serialize;
 use sqlx::SqlitePool;
 
 use crate::http::Http;
-use crate::metadata::{self, anilist, tmdb, MatchQuery, MediaKind, MediaMeta, MetaSource, MATCH_THRESHOLD};
+use crate::metadata::{self, anilist, cinemeta, tmdb, MatchQuery, MediaKind, MediaMeta, MetaSource, MATCH_THRESHOLD};
 use crate::parser::{self, Episodes};
 use crate::torrent::{DownloadInfo, DownloadState};
 
@@ -23,7 +23,7 @@ const SKIP_DIRS: &[&str] = &["downloads"];
 /// Subfolders holding extras, not episodes.
 const EXTRA_DIRS: &[&str] = &[
     "bonus", "extra", "extras", "special", "specials", "sp", "nc", "ncop", "nced", "creditless", "featurettes",
-    "menu", "menus", "scans", "fonts", "attachments", "ost", "cd", "cds",
+    "menu", "menus", "scans", "fonts", "attachments", "ost", "cd", "cds", "sample", "samples",
 ];
 
 // ---------------------------------------------------------------- matching
@@ -34,7 +34,8 @@ pub trait Matcher {
     async fn find(&self, q: &MatchQuery) -> Result<Option<(MediaMeta, f64)>>;
 }
 
-/// AniList first (anime, including anime films); TMDB as fallback when a key is set.
+/// AniList first (anime, including anime films); then TMDB when a key is set,
+/// else Cinemeta (no key) for movies and live-action series.
 pub struct OnlineMatcher<'a> {
     pub http: &'a Http,
     pub tmdb_key: Option<String>,
@@ -53,13 +54,22 @@ impl Matcher for OnlineMatcher<'_> {
         let mut best = metadata::best_match(q, &candidates);
 
         if best.as_ref().is_none_or(|(_, s)| *s < MATCH_THRESHOLD) {
-            if let Some(key) = &self.tmdb_key {
-                let kind = if q.movie_like { MediaKind::Movie } else { MediaKind::Series };
-                let found = tmdb::search(self.http, key, kind, &q.title, q.year).await?;
-                if let Some(t) = metadata::best_match(q, &found) {
-                    if best.as_ref().is_none_or(|(_, s)| t.1 > *s) {
-                        best = Some(t);
-                    }
+            let kind = if q.movie_like { MediaKind::Movie } else { MediaKind::Series };
+            let found = match &self.tmdb_key {
+                Some(key) => tmdb::search(self.http, key, kind, &q.title, q.year).await?,
+                None => cinemeta::search(self.http, kind, &q.title).await?,
+            };
+            if let Some(t) = metadata::best_match(q, &found) {
+                if best.as_ref().is_none_or(|(_, s)| t.1 > *s) {
+                    best = Some(t);
+                }
+            }
+        }
+        // Cinemeta search results have no description; fetch the full entry.
+        if let Some((m, score)) = &best {
+            if m.source == MetaSource::Imdb && *score >= MATCH_THRESHOLD {
+                if let Ok(full) = cinemeta::by_id(self.http, m.kind, m.id).await {
+                    best = Some((full, *score));
                 }
             }
         }
@@ -116,7 +126,7 @@ pub fn collect_videos(dir: &Path) -> Vec<PathBuf> {
                 if !EXTRA_DIRS.contains(&name.as_str()) {
                     stack.push(e);
                 }
-            } else if is_video(&e) {
+            } else if is_video(&e) && !name.contains("sample") {
                 out.push(e);
             }
         }
@@ -152,10 +162,18 @@ pub struct EpisodeFile {
     pub number: u32,
 }
 
+/// A file that isn't a numbered episode (recap, OVA, bonus...): kept as an extra.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExtraFile {
+    pub path: PathBuf,
+    pub label: String,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Analysis {
     pub query: MatchQuery,
     pub episodes: Vec<EpisodeFile>,
+    pub extras: Vec<ExtraFile>,
 }
 
 /// Work out title/year/season from the folder chain and episode numbers from files.
@@ -212,7 +230,15 @@ pub fn analyze(g: &Group) -> Analysis {
         .collect();
 
     let numbered = !episodes.is_empty();
-    if !numbered {
+    let mut extras = Vec::new();
+    if numbered {
+        // Numbered episodes plus unnumbered files: those are specials/recaps/bonus.
+        extras = files
+            .iter()
+            .filter(|(_, r)| !matches!(r.episodes, Some(Episodes::Single(_))))
+            .map(|(p, r)| ExtraFile { path: p.clone(), label: extra_label(&r.title, &title, p) })
+            .collect();
+    } else {
         // No numbers anywhere: a single feature, or episodes in sort order.
         episodes = files
             .iter()
@@ -222,7 +248,22 @@ pub fn analyze(g: &Group) -> Analysis {
     }
     let movie_like = files.len() == 1 && !numbered && season.is_none();
 
-    Analysis { query: MatchQuery { title, year, season, movie_like }, episodes }
+    Analysis { query: MatchQuery { title, year, season, movie_like }, episodes, extras }
+}
+
+/// "Chobits - Bonus - Recap 8.5" in show "Chobits" → "Bonus - Recap 8.5".
+pub fn extra_label(file_title: &str, show: &str, path: &Path) -> String {
+    let t = file_title.trim();
+    let rest = match t.get(..show.len()) {
+        Some(head) if !show.is_empty() && head.eq_ignore_ascii_case(show) => &t[show.len()..],
+        _ => t,
+    };
+    let rest = rest.trim_start_matches(|c: char| c == '-' || c == '_' || c == '.' || c.is_whitespace()).trim();
+    if rest.is_empty() {
+        path.file_stem().unwrap_or_default().to_string_lossy().into_owned()
+    } else {
+        rest.to_string()
+    }
 }
 
 // ---------------------------------------------------------------- persistence
@@ -236,7 +277,18 @@ pub struct ScanReport {
     pub errors: Vec<String>,
 }
 
+/// Index every folder and (re)try matching the unmatched ones.
 pub async fn scan(db: &SqlitePool, library: &Path, matcher: &impl Matcher) -> Result<ScanReport> {
+    scan_inner(db, library, matcher, true).await
+}
+
+/// Background variant: only new folders are looked up online; known
+/// unmatched ones wait for a manual scan or "Fix match".
+pub async fn scan_quiet(db: &SqlitePool, library: &Path, matcher: &impl Matcher) -> Result<ScanReport> {
+    scan_inner(db, library, matcher, false).await
+}
+
+async fn scan_inner(db: &SqlitePool, library: &Path, matcher: &impl Matcher, retry_unmatched: bool) -> Result<ScanReport> {
     let mut report = ScanReport::default();
     for g in discover(library) {
         report.groups += 1;
@@ -251,7 +303,7 @@ pub async fn scan(db: &SqlitePool, library: &Path, matcher: &impl Matcher) -> Re
         .await?;
 
         let media_id = match existing {
-            Some((id, manual, matched)) if manual || matched => Some(id),
+            Some((id, manual, matched)) if manual || matched || !retry_unmatched => Some(id),
             other => {
                 let found = match matcher.find(&a.query).await {
                     Ok(f) => f.filter(|(_, s)| *s >= MATCH_THRESHOLD).map(|(m, _)| m),
@@ -264,23 +316,35 @@ pub async fn scan(db: &SqlitePool, library: &Path, matcher: &impl Matcher) -> Re
                     (Some(meta), Some((id, _, _))) => Some(assign_meta(db, id, &meta, false).await?),
                     (Some(meta), None) => Some(upsert_meta(db, &meta, Some(&path)).await?),
                     (None, Some((id, _, _))) => Some(id),
-                    (None, None) => Some(insert_unmatched(db, &a.query, &path).await?),
+                    (None, None) => Some(insert_unmatched(db, &a.query, Some(&path)).await?),
                 }
             }
         };
         let Some(media_id) = media_id else { continue };
 
-        let matched: bool = sqlx::query_scalar("SELECT (anilist_id IS NOT NULL OR tmdb_id IS NOT NULL) FROM media WHERE id = ?")
-            .bind(media_id)
-            .fetch_one(db)
-            .await?;
+        let (matched, kind, total): (bool, String, Option<i64>) =
+            sqlx::query_as(&format!("SELECT {MATCHED}, kind, total_episodes FROM media WHERE id = ?"))
+                .bind(media_id)
+                .fetch_one(db)
+                .await?;
         if matched {
             report.matched += 1;
         } else {
             report.unmatched += 1;
         }
-        for e in &a.episodes {
-            upsert_episode(db, media_id, e.season, e.number, &e.path).await?;
+        // One unnumbered file for a multi-episode show is a compilation or
+        // movie cut, not "episode 1 of 6".
+        if a.query.movie_like && kind != "movie" && total.is_some_and(|t| t > 1) {
+            upsert_extra(db, media_id, &a.episodes[0].path, "Full feature (single file)").await?;
+            report.episodes += 1;
+        } else {
+            for e in &a.episodes {
+                upsert_episode(db, media_id, e.season, e.number, &e.path).await?;
+                report.episodes += 1;
+            }
+        }
+        for x in &a.extras {
+            upsert_extra(db, media_id, &x.path, &x.label).await?;
             report.episodes += 1;
         }
     }
@@ -288,7 +352,11 @@ pub async fn scan(db: &SqlitePool, library: &Path, matcher: &impl Matcher) -> Re
     Ok(report)
 }
 
+/// SQL for "has metadata from any source".
+const MATCHED: &str = "(anilist_id IS NOT NULL OR tmdb_id IS NOT NULL OR imdb_id IS NOT NULL)";
+
 async fn upsert_episode(db: &SqlitePool, media_id: i64, season: u32, number: u32, path: &Path) -> Result<()> {
+    release_path_elsewhere(db, media_id, path, Some((season, number))).await?;
     sqlx::query(
         "INSERT INTO episodes (media_id, season, number, file_path) VALUES (?, ?, ?, ?)
          ON CONFLICT(media_id, season, number) DO UPDATE SET file_path = excluded.file_path",
@@ -299,6 +367,59 @@ async fn upsert_episode(db: &SqlitePool, media_id: i64, season: u32, number: u32
     .bind(path.to_string_lossy().as_ref())
     .execute(db)
     .await?;
+    Ok(())
+}
+
+/// Specials/extras are season 0, numbered in the order they were found;
+/// a file already known keeps its row.
+async fn upsert_extra(db: &SqlitePool, media_id: i64, path: &Path, label: &str) -> Result<()> {
+    let p = path.to_string_lossy();
+    let existing: Option<i64> =
+        sqlx::query_scalar("SELECT id FROM episodes WHERE media_id = ? AND season = 0 AND file_path = ?")
+            .bind(media_id)
+            .bind(p.as_ref())
+            .fetch_optional(db)
+            .await?;
+    if let Some(id) = existing {
+        sqlx::query("UPDATE episodes SET label = ? WHERE id = ?").bind(label).bind(id).execute(db).await?;
+        return Ok(());
+    }
+    release_path_elsewhere(db, media_id, path, None).await?;
+    sqlx::query(
+        "INSERT INTO episodes (media_id, season, number, file_path, label)
+         VALUES (?, 0, (SELECT COALESCE(MAX(number), 0) + 1 FROM episodes WHERE media_id = ? AND season = 0), ?, ?)",
+    )
+    .bind(media_id)
+    .bind(media_id)
+    .bind(p.as_ref())
+    .bind(label)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// A file moving to another slot (e.g. "episode 1" → extra) leaves no stale
+/// duplicate: untouched rows go, rows with watch history just lose the path.
+async fn release_path_elsewhere(db: &SqlitePool, media_id: i64, path: &Path, keep: Option<(u32, u32)>) -> Result<()> {
+    let (ks, kn) = keep.map(|(s, n)| (i64::from(s), i64::from(n))).unwrap_or((-1, -1));
+    let p = path.to_string_lossy();
+    sqlx::query(
+        "DELETE FROM episodes WHERE media_id = ? AND file_path = ? AND NOT (season = ? AND number = ?)
+         AND watched = 0 AND position_s = 0",
+    )
+    .bind(media_id)
+    .bind(p.as_ref())
+    .bind(ks)
+    .bind(kn)
+    .execute(db)
+    .await?;
+    sqlx::query("UPDATE episodes SET file_path = NULL WHERE media_id = ? AND file_path = ? AND NOT (season = ? AND number = ?)")
+        .bind(media_id)
+        .bind(p.as_ref())
+        .bind(ks)
+        .bind(kn)
+        .execute(db)
+        .await?;
     Ok(())
 }
 
@@ -315,7 +436,7 @@ async fn forget_missing_files(db: &SqlitePool) -> Result<()> {
     Ok(())
 }
 
-async fn insert_unmatched(db: &SqlitePool, q: &MatchQuery, path: &str) -> Result<i64> {
+pub(crate) async fn insert_unmatched(db: &SqlitePool, q: &MatchQuery, path: Option<&str>) -> Result<i64> {
     let kind = if q.movie_like { "movie" } else { "anime" };
     let id = sqlx::query("INSERT INTO media (kind, title, year, path) VALUES (?, ?, ?, ?)")
         .bind(kind)
@@ -332,6 +453,7 @@ fn id_column(source: MetaSource) -> &'static str {
     match source {
         MetaSource::Anilist => "anilist_id",
         MetaSource::Tmdb => "tmdb_id",
+        MetaSource::Imdb => "imdb_id",
     }
 }
 
@@ -393,8 +515,8 @@ pub async fn assign_meta(db: &SqlitePool, media_id: i64, m: &MediaMeta, manual: 
     let sql = format!("SELECT id FROM media WHERE {} = ? AND id != ?", id_column(m.source));
     let other: Option<i64> = sqlx::query_scalar(&sql).bind(m.id).bind(media_id).fetch_optional(db).await?;
     let Some(target) = other else {
-        // Clear the other source's id so a TMDB→AniList fix doesn't keep both.
-        sqlx::query("UPDATE media SET anilist_id = NULL, tmdb_id = NULL WHERE id = ?")
+        // Clear the other sources' ids so a TMDB→AniList fix doesn't keep both.
+        sqlx::query("UPDATE media SET anilist_id = NULL, tmdb_id = NULL, imdb_id = NULL WHERE id = ?")
             .bind(media_id)
             .execute(db)
             .await?;
@@ -411,6 +533,16 @@ pub async fn assign_meta(db: &SqlitePool, media_id: i64, m: &MediaMeta, manual: 
     sqlx::query("UPDATE downloads SET media_id = ? WHERE media_id = ?")
         .bind(target)
         .bind(media_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE saved_releases SET media_id = ? WHERE media_id = ?")
+        .bind(target)
+        .bind(media_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE media SET watchlist = MAX(watchlist, (SELECT watchlist FROM media WHERE id = ?)) WHERE id = ?")
+        .bind(media_id)
+        .bind(target)
         .execute(&mut *tx)
         .await?;
     let path: Option<String> = sqlx::query_scalar("SELECT path FROM media WHERE id = ?")
@@ -439,20 +571,27 @@ pub struct MediaSummary {
     pub cover_url: Option<String>,
     pub format: Option<String>,
     pub total_episodes: Option<i64>,
-    /// Episodes with a file on disk.
+    /// Regular episodes with a file on disk.
     pub available: i64,
     pub watched: i64,
+    /// Specials/recaps/bonus files on disk.
+    pub extras: i64,
     pub matched: bool,
     pub followed: bool,
+    /// Saved from Search for later.
+    pub watchlist: bool,
+    pub saved_releases: i64,
 }
 
 pub async fn list(db: &SqlitePool) -> Result<Vec<MediaSummary>> {
     Ok(sqlx::query_as(
         "SELECT m.id, m.kind, m.title, m.year, m.cover_url, m.format, m.total_episodes,
-                COUNT(e.file_path) AS available,
-                COALESCE(SUM(e.watched), 0) AS watched,
-                (m.anilist_id IS NOT NULL OR m.tmdb_id IS NOT NULL) AS matched,
-                m.followed
+                COUNT(CASE WHEN e.season IS NOT 0 THEN e.file_path END) AS available,
+                COALESCE(SUM(CASE WHEN e.season IS NOT 0 THEN e.watched END), 0) AS watched,
+                COUNT(CASE WHEN e.season = 0 THEN e.file_path END) AS extras,
+                (m.anilist_id IS NOT NULL OR m.tmdb_id IS NOT NULL OR m.imdb_id IS NOT NULL) AS matched,
+                m.followed, m.watchlist,
+                (SELECT COUNT(*) FROM saved_releases r WHERE r.media_id = m.id) AS saved_releases
          FROM media m LEFT JOIN episodes e ON e.media_id = m.id
          GROUP BY m.id
          ORDER BY m.title COLLATE NOCASE",
@@ -469,6 +608,8 @@ pub struct EpisodeRow {
     pub file_path: Option<String>,
     pub position_s: f64,
     pub watched: bool,
+    /// Extras (season 0): what the file is, e.g. "Bonus - Recap 8.5".
+    pub label: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -487,12 +628,15 @@ pub struct MediaDetail {
     pub path: Option<String>,
     pub anilist_id: Option<i64>,
     pub tmdb_id: Option<i64>,
+    pub imdb_id: Option<i64>,
     pub manual_match: bool,
     pub audio_langs: Option<String>,
     pub sub_langs: Option<String>,
     pub followed: bool,
+    pub watchlist: bool,
     pub last_checked: Option<String>,
     pub episodes: Vec<EpisodeRow>,
+    pub saved: Vec<crate::watchlist::SavedRelease>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -511,17 +655,20 @@ struct MediaRow {
     path: Option<String>,
     anilist_id: Option<i64>,
     tmdb_id: Option<i64>,
+    imdb_id: Option<i64>,
     manual_match: bool,
     audio_langs: Option<String>,
     sub_langs: Option<String>,
     followed: bool,
+    watchlist: bool,
     last_checked: Option<String>,
 }
 
 pub async fn get(db: &SqlitePool, id: i64) -> Result<MediaDetail> {
     let m: MediaRow = sqlx::query_as(
         "SELECT id, kind, title, alt_titles, year, format, status, total_episodes, cover_url, banner_url,
-                description, path, anilist_id, tmdb_id, manual_match, audio_langs, sub_langs, followed, last_checked
+                description, path, anilist_id, tmdb_id, imdb_id, manual_match, audio_langs, sub_langs, followed,
+                watchlist, last_checked
          FROM media WHERE id = ?",
     )
     .bind(id)
@@ -529,8 +676,8 @@ pub async fn get(db: &SqlitePool, id: i64) -> Result<MediaDetail> {
     .await?
     .context("no such media")?;
     let episodes = sqlx::query_as(
-        "SELECT id, season, number, file_path, position_s, watched FROM episodes
-         WHERE media_id = ? ORDER BY season, number",
+        "SELECT id, season, number, file_path, position_s, watched, label FROM episodes
+         WHERE media_id = ? ORDER BY season = 0, season, number",
     )
     .bind(id)
     .fetch_all(db)
@@ -550,12 +697,15 @@ pub async fn get(db: &SqlitePool, id: i64) -> Result<MediaDetail> {
         path: m.path,
         anilist_id: m.anilist_id,
         tmdb_id: m.tmdb_id,
+        imdb_id: m.imdb_id,
         manual_match: m.manual_match,
         audio_langs: m.audio_langs,
         sub_langs: m.sub_langs,
         followed: m.followed,
+        watchlist: m.watchlist,
         last_checked: m.last_checked,
         episodes,
+        saved: crate::watchlist::saved_for(db, id).await?,
     })
 }
 
@@ -615,8 +765,7 @@ async fn import_one(
     known_media: Option<i64>,
     matcher: &impl Matcher,
 ) -> Result<(i64, usize)> {
-    // librqbit puts a torrent's content at <output_folder>/<name>.
-    let src = Path::new(&d.path).join(&d.name);
+    let src = PathBuf::from(&d.content_path);
     let files = if src.is_file() {
         vec![src.clone()]
     } else if src.is_dir() {
@@ -648,9 +797,23 @@ async fn import_one(
     };
 
     let (title, year, kind) = match (&known, &meta) {
-        (Some((_, t, y, k, _)), _) => (t.clone(), *y, if k == "movie" { MediaKind::Movie } else { MediaKind::Anime }),
+        (Some((_, t, y, k, _)), _) => (
+            t.clone(),
+            *y,
+            match k.as_str() {
+                "movie" => MediaKind::Movie,
+                "series" => MediaKind::Series,
+                _ => MediaKind::Anime,
+            },
+        ),
         (None, Some(m)) => (m.title.clone(), m.year, m.kind),
         (None, None) => (q.title.clone(), q.year, if q.movie_like { MediaKind::Movie } else { MediaKind::Anime }),
+    };
+    // A movie torrent with several videos (extras, alternate cuts): the biggest is the film.
+    let files = if kind == MediaKind::Movie && files.len() > 1 {
+        files.into_iter().max_by_key(|f| std::fs::metadata(f).map(|m| m.len()).unwrap_or(0)).into_iter().collect()
+    } else {
+        files
     };
     let folder = match year {
         Some(y) => format!("{} ({y})", safe_name(&title)),
@@ -659,7 +822,7 @@ async fn import_one(
     // A show that already has a folder (from a scan) keeps getting episodes there.
     let existing_dir = known.as_ref().and_then(|k| k.4.clone()).map(PathBuf::from).filter(|p| p.is_dir());
     let base = existing_dir
-        .unwrap_or_else(|| library.join(if kind == MediaKind::Movie { "Movies" } else { "Anime" }).join(&folder));
+        .unwrap_or_else(|| library.join(kind_folder(kind)).join(&folder));
     let base_str = base.to_string_lossy().into_owned();
 
     let media_id = match (&known, &meta) {
@@ -679,7 +842,7 @@ async fn import_one(
                 .await?;
             match existing {
                 Some(id) => id,
-                None => insert_unmatched(db, &q, &base_str).await?,
+                None => insert_unmatched(db, &q, Some(&base_str)).await?,
             }
         }
     };
@@ -703,21 +866,27 @@ async fn import_one(
                 base.join(format!("Season {season:02}")),
                 format!("{} - S{season:02}E{n:02}{group}", safe_name(&title)),
             ),
-            (_, None) => (
-                base.join(format!("Season {season:02}")),
-                f.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
-            ),
+            (_, None) => (base.join("Specials"), f.file_stem().unwrap_or_default().to_string_lossy().into_owned()),
         };
         std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
         let dst = dir.join(format!("{stem}.{ext}"));
         link_or_copy(f, &dst)?;
         link_sidecars(f, &dir, &stem)?;
-        if let Some(n) = number {
-            upsert_episode(db, media_id, season, n, &dst).await?;
+        match number {
+            Some(n) => upsert_episode(db, media_id, season, n, &dst).await?,
+            None => upsert_extra(db, media_id, &dst, &extra_label(&fr.title, &title, f)).await?,
         }
         count += 1;
     }
     Ok((media_id, count))
+}
+
+fn kind_folder(kind: MediaKind) -> &'static str {
+    match kind {
+        MediaKind::Movie => "Movies",
+        MediaKind::Series => "TV",
+        MediaKind::Anime => "Anime",
+    }
 }
 
 /// Hardlink so the torrent keeps seeding the original; copy across volumes.

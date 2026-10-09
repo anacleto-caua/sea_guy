@@ -15,6 +15,7 @@ pub mod scoring;
 pub mod settings;
 pub mod subs;
 pub mod torrent;
+pub mod watchlist;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -25,9 +26,10 @@ use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 use library::{ImportResult, MediaDetail, MediaSummary, OnlineMatcher, ScanReport};
-use metadata::{anilist, tmdb, MediaKind, MediaMeta, MetaSource};
+use metadata::{anilist, cinemeta, tmdb, MediaKind, MediaMeta, MetaSource};
 pub use settings::Settings;
-use torrent::{DownloadInfo, EngineConfig, TorrentEngine};
+use serde::Serialize;
+use torrent::{DownloadInfo, DownloadState, EngineConfig, TorrentEngine};
 
 /// Owns every long-lived resource. When this is shut down, nothing of
 /// sea_guy keeps running: this is the kill switch.
@@ -48,7 +50,13 @@ impl Core {
         let db = db::open(&paths.db_file()).await?;
         let shutdown = CancellationToken::new();
         let http = Arc::new(http::Http::new(db.clone(), shutdown.clone())?);
+        let first_run = !Settings::exists(&db).await?;
         let mut settings = Settings::load(&db).await?;
+        // Portable installs (and tests) keep the library next to their data.
+        if first_run && paths.portable {
+            settings.library_dir = paths.data_dir.join("media");
+            settings.save(&db).await?;
+        }
         // No home dir (Android) gives a relative default; anchor it in our data dir.
         if settings.library_dir.is_relative() {
             settings.library_dir = paths.data_dir.join(&settings.library_dir);
@@ -59,6 +67,7 @@ impl Core {
         let core = Self { db, paths, http, torrents, player, library_lock: Arc::new(Mutex::new(())), shutdown };
         core.spawn_importer();
         core.spawn_follower();
+        core.spawn_stats();
         Ok(core)
     }
 
@@ -91,31 +100,96 @@ impl Core {
         });
     }
 
-    /// Every 15s while the app is open, import finished downloads.
+    /// Every 15s while the app is open, import finished downloads. The
+    /// library folder is also rescanned at startup and every 10 minutes, so
+    /// files added by hand show up without pressing "Scan".
     fn spawn_importer(&self) {
         let (db, http, torrents, lock, token) =
             (self.db.clone(), self.http.clone(), self.torrents.clone(), self.library_lock.clone(), self.shutdown.clone());
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(15));
+            let mut last_scan: Option<std::time::Instant> = None;
             loop {
                 tokio::select! {
                     _ = token.cancelled() => break,
                     _ = tick.tick() => {}
                 }
                 let Ok(s) = Settings::load(&db).await else { continue };
-                if !s.auto_import {
-                    continue;
-                }
-                let downloads = torrents.list().await;
-                let _guard = lock.lock().await;
                 let matcher = OnlineMatcher { http: &http, tmdb_key: s.tmdb_api_key.clone() };
-                match library::import_finished(&db, &s.library_dir, &downloads, &matcher).await {
-                    Ok(done) => {
-                        for r in done {
-                            tracing::info!("imported {}: {:?}", r.info_hash, r.error);
+                let mut imported = false;
+                if s.auto_import {
+                    let downloads = torrents.list().await;
+                    let _guard = lock.lock().await;
+                    match library::import_finished(&db, &s.library_dir, &downloads, &matcher).await {
+                        Ok(done) => {
+                            for r in done {
+                                imported = true;
+                                tracing::info!("imported {}: {:?}", r.info_hash, r.error);
+                            }
+                        }
+                        Err(e) => tracing::warn!("import failed: {e:#}"),
+                    }
+                }
+                if imported || last_scan.is_none_or(|t| t.elapsed() >= Duration::from_secs(600)) {
+                    last_scan = Some(std::time::Instant::now());
+                    let _guard = lock.lock().await;
+                    if let Err(e) = library::scan_quiet(&db, &s.library_dir, &matcher).await {
+                        tracing::warn!("library rescan failed: {e:#}");
+                    }
+                }
+            }
+        });
+    }
+
+    /// librqbit's transfer counters reset whenever a torrent (re)starts, so
+    /// lifetime totals are accumulated here. The seed ratio is enforced on
+    /// those totals too.
+    fn spawn_stats(&self) {
+        const EVERY: Duration = Duration::from_secs(5);
+        let (db, torrents, token) = (self.db.clone(), self.torrents.clone(), self.shutdown.clone());
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(EVERY);
+            let mut seen: std::collections::HashMap<String, (u64, u64)> = Default::default();
+            loop {
+                tokio::select! {
+                    _ = token.cancelled() => break,
+                    _ = tick.tick() => {}
+                }
+                let ratio_limit = Settings::load(&db).await.ok().and_then(|s| s.seed_ratio);
+                for d in torrents.list().await {
+                    if d.state == DownloadState::Blocked {
+                        continue; // last known numbers, not live ones
+                    }
+                    let (up0, down0) = seen.get(&d.info_hash).copied().unwrap_or((0, 0));
+                    // A counter that went down means the torrent restarted from zero.
+                    let up = if d.uploaded_bytes >= up0 { d.uploaded_bytes - up0 } else { d.uploaded_bytes };
+                    let down = if d.fetched_bytes >= down0 { d.fetched_bytes - down0 } else { d.fetched_bytes };
+                    seen.insert(d.info_hash.clone(), (d.uploaded_bytes, d.fetched_bytes));
+                    let active = matches!(d.state, DownloadState::Downloading | DownloadState::Seeding);
+                    let res = sqlx::query_scalar::<_, i64>(
+                        "UPDATE downloads SET uploaded_total = uploaded_total + ?, downloaded_total = downloaded_total + ?,
+                         active_secs = active_secs + ? WHERE info_hash = ? RETURNING uploaded_total",
+                    )
+                    .bind(up as i64)
+                    .bind(down as i64)
+                    .bind(if active { EVERY.as_secs() as i64 } else { 0 })
+                    .bind(&d.info_hash)
+                    .fetch_optional(&db)
+                    .await;
+                    let uploaded_total = match res {
+                        Ok(v) => v.unwrap_or(d.uploaded_bytes as i64) as f64,
+                        Err(e) => {
+                            tracing::warn!("saving torrent stats: {e}");
+                            continue;
+                        }
+                    };
+                    if let Some(limit) = ratio_limit {
+                        let reached = d.total_bytes > 0 && uploaded_total / d.total_bytes as f64 >= f64::from(limit);
+                        if d.state == DownloadState::Seeding && reached {
+                            tracing::info!("seed ratio reached, pausing {}", d.name);
+                            let _ = torrents.pause(&d.info_hash).await;
                         }
                     }
-                    Err(e) => tracing::warn!("import failed: {e:#}"),
                 }
             }
         });
@@ -126,6 +200,44 @@ impl Core {
         let _guard = self.library_lock.lock().await;
         let matcher = OnlineMatcher { http: &self.http, tmdb_key: s.tmdb_api_key.clone() };
         library::scan(&self.db, &s.library_dir, &matcher).await
+    }
+
+    /// Torrents with their lifetime totals and import status.
+    pub async fn downloads(&self) -> Result<Vec<DownloadView>> {
+        type Row = (i64, i64, i64, Option<String>, Option<String>, Option<String>, Option<i64>);
+        let mut out = Vec::new();
+        for info in self.torrents.list().await {
+            let row: Option<Row> = sqlx::query_as(
+                "SELECT uploaded_total, downloaded_total, active_secs, added_at, imported_at, import_error, media_id
+                 FROM downloads WHERE info_hash = ?",
+            )
+            .bind(&info.info_hash)
+            .fetch_optional(&self.db)
+            .await?;
+            let (up, down, active, added_at, imported_at, import_error, media_id) = row.unwrap_or_default();
+            let uploaded_total = (up as u64).max(info.uploaded_bytes);
+            out.push(DownloadView {
+                total_ratio: if info.total_bytes > 0 { uploaded_total as f64 / info.total_bytes as f64 } else { 0.0 },
+                uploaded_total,
+                downloaded_total: (down as u64).max(info.fetched_bytes),
+                active_secs: active as u64,
+                added_at,
+                imported_at,
+                import_error,
+                media_id,
+                info,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Clear a failed import so the importer tries again.
+    pub async fn retry_import(&self, info_hash: &str) -> Result<()> {
+        sqlx::query("UPDATE downloads SET import_error = NULL, imported_at = NULL WHERE info_hash = ?")
+            .bind(info_hash)
+            .execute(&self.db)
+            .await?;
+        Ok(())
     }
 
     pub async fn import_now(&self) -> Result<Vec<ImportResult>> {
@@ -149,6 +261,7 @@ impl Core {
         match source {
             MetaSource::Anilist => anilist::search(&self.http, query).await,
             MetaSource::Tmdb => tmdb::search(&self.http, &self.tmdb_key().await?, kind, query, None).await,
+            MetaSource::Imdb => cinemeta::search(&self.http, kind, query).await,
         }
     }
 
@@ -157,6 +270,7 @@ impl Core {
         let meta = match source {
             MetaSource::Anilist => anilist::by_id(&self.http, id).await?,
             MetaSource::Tmdb => tmdb::by_id(&self.http, &self.tmdb_key().await?, kind, id).await?,
+            MetaSource::Imdb => cinemeta::by_id(&self.http, kind, id).await?,
         };
         let _guard = self.library_lock.lock().await;
         let id = library::assign_meta(&self.db, media_id, &meta, true).await?;
@@ -182,15 +296,16 @@ impl Core {
     /// What to play for an episode: file, resume point, label and languages
     /// (show override or Settings). Also used for players we don't control.
     pub async fn play_request(&self, episode_id: i64, extra_args: Vec<String>) -> Result<(player::PlayRequest, i64)> {
-        type Row = (Option<String>, f64, bool, i64, Option<i64>, i64, String, String, Option<String>, Option<String>);
+        type Row = (Option<String>, f64, bool, i64, Option<i64>, i64, String, String, Option<String>, Option<String>, Option<String>);
         let row: Option<Row> = sqlx::query_as(
-            "SELECT e.file_path, e.position_s, e.watched, e.number, e.season, m.id, m.title, m.kind, m.audio_langs, m.sub_langs
+            "SELECT e.file_path, e.position_s, e.watched, e.number, e.season, m.id, m.title, m.kind, m.audio_langs, m.sub_langs,
+                    e.label
              FROM episodes e JOIN media m ON m.id = e.media_id WHERE e.id = ?",
         )
         .bind(episode_id)
         .fetch_optional(&self.db)
         .await?;
-        let Some((file, pos, watched, number, season, media_id, title, kind, audio, subs)) = row else {
+        let Some((file, pos, watched, number, season, media_id, title, kind, audio, subs, extra)) = row else {
             anyhow::bail!("no such episode");
         };
         let file = file.filter(|f| std::path::Path::new(f).exists()).ok_or_else(|| anyhow::anyhow!("file is missing on disk"))?;
@@ -204,6 +319,7 @@ impl Core {
         };
         let label = match (kind.as_str(), season) {
             ("movie", _) => title.clone(),
+            (_, Some(0)) => format!("{title} - {}", extra.as_deref().unwrap_or("Special")),
             (_, Some(s)) if s > 1 => format!("{title} - S{s}E{number:02}"),
             _ => format!("{title} - {number:02}"),
         };
@@ -255,7 +371,7 @@ impl Core {
     pub async fn next_episode(&self, media_id: i64) -> Result<Option<i64>> {
         Ok(sqlx::query_scalar(
             "SELECT id FROM episodes WHERE media_id = ? AND watched = 0 AND file_path IS NOT NULL
-             ORDER BY season, number LIMIT 1",
+             ORDER BY season = 0, season, number LIMIT 1",
         )
         .bind(media_id)
         .fetch_optional(&self.db)
@@ -382,6 +498,7 @@ impl Core {
         let meta = match source {
             MetaSource::Anilist => anilist::by_id(&self.http, id).await?,
             MetaSource::Tmdb => tmdb::by_id(&self.http, &self.tmdb_key().await?, kind, id).await?,
+            MetaSource::Imdb => cinemeta::by_id(&self.http, kind, id).await?,
         };
         let media_id = {
             let _guard = self.library_lock.lock().await;
@@ -391,6 +508,34 @@ impl Core {
             self.set_followed(media_id, true).await?;
         }
         Ok(media_id)
+    }
+
+    /// Save a search result to Watch later without downloading it.
+    pub async fn save_for_later(&self, req: &watchlist::SaveRequest, scope: indexers::Scope) -> Result<i64> {
+        let s = self.settings().await?;
+        let _guard = self.library_lock.lock().await;
+        let matcher = OnlineMatcher { http: &self.http, tmdb_key: s.tmdb_api_key.clone() };
+        watchlist::save(&self.db, req, scope, &matcher).await
+    }
+
+    /// Start a saved release; it leaves the list once it's downloading.
+    pub async fn download_saved(&self, saved_id: i64) -> Result<DownloadInfo> {
+        let r = watchlist::get(&self.db, saved_id).await?;
+        let info = record_download(&self.db, &self.torrents, r.media_id, &r.title, &r.link).await?;
+        watchlist::remove(&self.db, saved_id).await?;
+        Ok(info)
+    }
+
+    pub async fn remove_saved(&self, saved_id: i64) -> Result<()> {
+        watchlist::remove(&self.db, saved_id).await
+    }
+
+    pub async fn set_watch_later(&self, media_id: i64, on: bool) -> Result<()> {
+        if on {
+            watchlist::list_media(&self.db, media_id).await
+        } else {
+            watchlist::unlist(&self.db, media_id).await
+        }
     }
 
     /// Token background tasks must select on; cancelled by [`Core::shutdown`].
@@ -416,6 +561,23 @@ impl Core {
         self.db.close().await;
         tracing::info!("sea_core shut down");
     }
+}
+
+/// A torrent as the Downloads page shows it.
+#[derive(Debug, Clone, Serialize)]
+pub struct DownloadView {
+    #[serde(flatten)]
+    pub info: DownloadInfo,
+    /// Across every session, not just since the app started.
+    pub uploaded_total: u64,
+    pub downloaded_total: u64,
+    pub total_ratio: f64,
+    /// Seconds spent downloading or seeding, across sessions.
+    pub active_secs: u64,
+    pub added_at: Option<String>,
+    pub imported_at: Option<String>,
+    pub import_error: Option<String>,
+    pub media_id: Option<i64>,
 }
 
 async fn record_download(

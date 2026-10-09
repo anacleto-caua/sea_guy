@@ -6,7 +6,9 @@
 
   // Seeded once from the media; the user edits them freely afterwards.
   let query = $state(untrack(() => media.title));
-  let source = $state<MetaSource>(untrack(() => (media.tmdb_id ? "tmdb" : "anilist")));
+  let source = $state<MetaSource>(
+    untrack(() => (media.tmdb_id ? "tmdb" : media.imdb_id || media.kind !== "anime" ? "imdb" : "anilist")),
+  );
   let kind = $state<MediaKind>(untrack(() => (media.kind === "movie" ? "movie" : "series")));
   let results = $state<MediaMeta[]>([]);
   let busy = $state(false);
@@ -41,9 +43,10 @@
   <form onsubmit={(e) => { e.preventDefault(); search(); }}>
     <select bind:value={source}>
       <option value="anilist">AniList (anime)</option>
-      <option value="tmdb">TMDB (movies / TV)</option>
+      <option value="imdb">IMDb (movies / TV, no key)</option>
+      <option value="tmdb">TMDB (movies / TV, needs key)</option>
     </select>
-    {#if source === "tmdb"}
+    {#if source !== "anilist"}
       <select bind:value={kind}>
         <option value="movie">Movie</option>
         <option value="series">TV series</option>

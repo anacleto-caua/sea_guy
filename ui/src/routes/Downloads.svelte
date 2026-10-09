@@ -2,21 +2,26 @@
   import { onDestroy } from "svelte";
   import {
     api,
+    formatDuration,
     formatEta,
     formatSize,
     formatSpeed,
-    type DownloadInfo,
+    type DownloadView,
     type EngineStatus,
+    type SessionInfo,
   } from "../lib/api";
 
-  let downloads = $state<DownloadInfo[]>([]);
+  let { active = true }: { active?: boolean } = $props();
+
+  let downloads = $state<DownloadView[]>([]);
   let status = $state<EngineStatus | null>(null);
+  let session = $state<SessionInfo | null>(null);
   let error = $state("");
   let confirming = $state<string | null>(null);
 
   async function refresh() {
     try {
-      [downloads, status] = await Promise.all([api.listDownloads(), api.engineStatus()]);
+      [downloads, status, session] = await Promise.all([api.listDownloads(), api.engineStatus(), api.sessionInfo()]);
     } catch (e) {
       error = String(e);
     }
@@ -32,20 +37,38 @@
     refresh();
   }
 
-  const totalDown = $derived(downloads.reduce((s, d) => s + d.down_speed, 0));
-  const totalUp = $derived(downloads.reduce((s, d) => s + d.up_speed, 0));
+  const anyRunning = $derived(downloads.some((d) => d.state === "downloading" || d.state === "seeding" || d.state === "initializing"));
+  const anyPaused = $derived(downloads.some((d) => d.state === "paused"));
 
   refresh();
-  const timer = setInterval(refresh, 1000);
+  const timer = setInterval(() => active && refresh(), 1000);
   onDestroy(() => clearInterval(timer));
 </script>
 
-<h1>Downloads</h1>
+<div class="head">
+  <h1>Downloads</h1>
+  <div class="head-actions">
+    {#if anyPaused}
+      <button onclick={() => act(async () => { await api.resumeAll(); })}>▶ Resume all</button>
+    {/if}
+    <button class="danger" disabled={!anyRunning} title="Pause every torrent (downloads and seeding)" onclick={() => act(async () => { await api.pauseAll(); })}>
+      ■ Stop all
+    </button>
+  </div>
+</div>
 
 {#if status}
   <div class="status {status.kind}">
     {#if status.kind === "running"}
-      ● Engine running <span class="muted">· ↓ {formatSpeed(totalDown) || "0 B/s"} · ↑ {formatSpeed(totalUp) || "0 B/s"}</span>
+      ● Engine running
+      {#if session}
+        <span class="muted">
+          · ↓ {formatSpeed(session.down_speed) || "0 B/s"} · ↑ {formatSpeed(session.up_speed) || "0 B/s"}
+          · up {formatDuration(session.uptime_secs)}
+          · this session ↓ {formatSize(session.fetched_bytes)} ↑ {formatSize(session.uploaded_bytes)}
+          · {session.peers} peer{session.peers === 1 ? "" : "s"}
+        </span>
+      {/if}
     {:else if status.kind === "blocked"}
       ■ Torrents stopped: {status.reason}. They resume automatically when it's back.
     {:else if status.kind === "failed"}
@@ -78,7 +101,21 @@
         {#if d.down_speed}<span>↓ {formatSpeed(d.down_speed)}</span>{/if}
         {#if d.up_speed}<span class="muted">↑ {formatSpeed(d.up_speed)}</span>{/if}
         {#if d.eta_secs != null}<span class="muted">ETA {formatEta(d.eta_secs)}</span>{/if}
-        <span class="muted">ratio {d.ratio.toFixed(2)}</span>
+        {#if d.state === "downloading" || d.state === "seeding"}<span class="muted">{d.peers} peer{d.peers === 1 ? "" : "s"}</span>{/if}
+      </div>
+      <div class="meta stats">
+        <span title="Uploaded in total, across every time the app was open">↑ {formatSize(d.uploaded_total)} uploaded</span>
+        <span title="Uploaded / size, across sessions">ratio {d.total_ratio.toFixed(2)}</span>
+        <span title="Time spent downloading or seeding">active {formatDuration(d.active_secs)}</span>
+        {#if d.added_at}<span title="Added (UTC)">added {d.added_at.slice(0, 16)}</span>{/if}
+        {#if d.imported_at}
+          <span class="ok">✓ in library</span>
+        {:else if d.import_error}
+          <span class="error" title={d.import_error}>import failed</span>
+          <button onclick={() => act(() => api.retryImport(d.info_hash))}>Retry import</button>
+        {/if}
+      </div>
+      <div class="meta">
         <span class="spacer"></span>
         <button onclick={() => api.openPath(d.path)}>Open folder</button>
         {#if d.state === "paused"}
@@ -100,6 +137,11 @@
 </ul>
 
 <style>
+  .head { display: flex; justify-content: space-between; align-items: center; max-width: 900px; margin-bottom: 8px; }
+  .head h1 { margin: 0; }
+  .head-actions { display: flex; gap: 8px; }
+  .stats { margin-top: 4px; color: var(--muted); font-size: 12px; }
+  .ok { color: var(--ok); }
   .status {
     padding: 10px 14px;
     border-radius: var(--radius);

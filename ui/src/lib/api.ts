@@ -19,9 +19,10 @@ export interface Settings {
   movie_profile: Profile;
   torznab: TorznabIndexer[];
   disabled_indexers: IndexerId[];
+  upnp: boolean;
 }
 
-export type MetaSource = "anilist" | "tmdb";
+export type MetaSource = "anilist" | "tmdb" | "imdb";
 export type MediaKind = "anime" | "series" | "movie";
 
 export interface MediaSummary {
@@ -34,8 +35,11 @@ export interface MediaSummary {
   total_episodes: number | null;
   available: number;
   watched: number;
+  extras: number;
   matched: boolean;
   followed: boolean;
+  watchlist: boolean;
+  saved_releases: number;
 }
 
 export interface EpisodeRow {
@@ -45,6 +49,18 @@ export interface EpisodeRow {
   file_path: string | null;
   position_s: number;
   watched: boolean;
+  label: string | null;
+}
+
+export interface SavedRelease {
+  id: number;
+  media_id: number | null;
+  title: string;
+  link: string;
+  size_bytes: number | null;
+  seeders: number | null;
+  indexer_name: string;
+  saved_at: string;
 }
 
 export interface MediaDetail {
@@ -62,12 +78,15 @@ export interface MediaDetail {
   path: string | null;
   anilist_id: number | null;
   tmdb_id: number | null;
+  imdb_id: number | null;
   manual_match: boolean;
   audio_langs: string | null;
   sub_langs: string | null;
   followed: boolean;
+  watchlist: boolean;
   last_checked: string | null;
   episodes: EpisodeRow[];
+  saved: SavedRelease[];
 }
 
 export interface MediaMeta {
@@ -182,7 +201,26 @@ export const api = {
   testTorznab: (indexer: TorznabIndexer) => invoke<void>("test_torznab", { indexer }),
   download: (releaseName: string, magnet: string) =>
     invoke<DownloadInfo>("download", { releaseName, magnet }),
-  listDownloads: () => invoke<DownloadInfo[]>("list_downloads"),
+  listDownloads: () => invoke<DownloadView[]>("list_downloads"),
+  sessionInfo: () => invoke<SessionInfo | null>("session_info"),
+  pauseAll: () => invoke<number>("pause_all"),
+  resumeAll: () => invoke<number>("resume_all"),
+  retryImport: (infoHash: string) => invoke<void>("retry_import", { infoHash }),
+  saveForLater: (r: SearchResult, scope: Scope) =>
+    invoke<number>("save_for_later", {
+      release: {
+        title: r.title,
+        magnet: r.magnet,
+        torrent_url: r.torrent_url,
+        size_bytes: r.size_bytes,
+        seeders: r.seeders,
+        indexer_name: r.indexer_name,
+      },
+      scope,
+    }),
+  downloadSaved: (savedId: number) => invoke<DownloadInfo>("download_saved", { savedId }),
+  removeSaved: (savedId: number) => invoke<void>("remove_saved", { savedId }),
+  setWatchLater: (mediaId: number, on: boolean) => invoke<void>("set_watch_later", { mediaId, on }),
   engineStatus: () => invoke<EngineStatus>("engine_status"),
   pauseDownload: (infoHash: string) => invoke<void>("pause_download", { infoHash }),
   resumeDownload: (infoHash: string) => invoke<void>("resume_download", { infoHash }),
@@ -268,12 +306,45 @@ export interface DownloadInfo {
   total_bytes: number;
   done_bytes: number;
   uploaded_bytes: number;
+  fetched_bytes: number;
   ratio: number;
+  peers: number;
   down_speed: number;
   up_speed: number;
   eta_secs: number | null;
   path: string;
+  content_path: string;
   error: string | null;
+}
+
+// Mirrors sea_core::DownloadView (DownloadInfo flattened in).
+export interface DownloadView extends DownloadInfo {
+  uploaded_total: number;
+  downloaded_total: number;
+  total_ratio: number;
+  active_secs: number;
+  added_at: string | null;
+  imported_at: string | null;
+  import_error: string | null;
+  media_id: number | null;
+}
+
+export interface SessionInfo {
+  uptime_secs: number;
+  uploaded_bytes: number;
+  fetched_bytes: number;
+  peers: number;
+  down_speed: number;
+  up_speed: number;
+}
+
+export function formatDuration(secs: number): string {
+  const d = Math.floor(secs / 86400);
+  const h = Math.floor((secs % 86400) / 3600);
+  const m = Math.floor((secs % 3600) / 60);
+  if (d) return `${d}d ${h}h`;
+  if (h) return `${h}h ${m}m`;
+  return `${m}m ${Math.floor(secs % 60)}s`;
 }
 
 export interface NetInterface {

@@ -29,6 +29,8 @@ fn build_library(root: &Path) {
     for i in 1..=3 {
         touch(root, &format!("Chobits/Chobits [1080p;H265] (2002)/Chobits - {i:02}.mkv"));
     }
+    touch(root, "Chobits/Chobits [1080p;H265] (2002)/Chobits - Bonus - Recap 8.5.mkv");
+    touch(root, "Chobits/Chobits [1080p;H265] (2002)/Chobits - Bonus - Sumomo and Kotoko deliver.mkv");
     touch(root, "FLCL Grunge - 01 ~/[Erai-raws] FLCL Grunge - 01 ~ 03 [1080p][HEVC][Multiple Subtitle]/[Erai-raws] FLCL Grunge - 01 [1080p][E497A0B5].mkv");
     touch(root, "FLCL Grunge - 01 ~/[Erai-raws] FLCL Grunge - 01 ~ 03 [1080p][HEVC][Multiple Subtitle]/[Erai-raws] FLCL Grunge - 02 [1080p][B0D8D2DB].mkv");
     touch(root, "FLCL S05.1080p HMAX WEB-DL DD2.0 H 264-VARYG/FLCL.S05.1080p.HMAX.WEB-DL.DD2.0.H.264-VARYG/FLCL.S05E01.Furu-Bari.1080p.HMAX.WEB-DL.DD2.0.H.264-VARYG.mkv");
@@ -62,6 +64,9 @@ fn discovers_and_analyzes_real_layout() {
     assert_eq!((a.query.title.as_str(), a.query.year), ("Chobits", Some(2002)));
     assert_eq!(a.episodes.iter().map(|e| e.number).collect::<Vec<_>>(), vec![1, 2, 3]);
     assert!(!a.query.movie_like);
+    // Unnumbered files next to numbered episodes are extras, not dropped.
+    let labels: Vec<&str> = a.extras.iter().map(|x| x.label.as_str()).collect();
+    assert_eq!(labels, vec!["Bonus - Recap 8.5", "Bonus - Sumomo and Kotoko deliver"]);
 
     let a = by("FLCL Grunge");
     assert_eq!(a.query.title, "FLCL Grunge");
@@ -166,7 +171,15 @@ async fn scan_is_idempotent_and_respects_manual_matches() {
 
     let all = library::list(&core.db).await.unwrap();
     let chobits = all.iter().find(|m| m.title == "Chobits").unwrap();
-    assert_eq!((chobits.available, chobits.matched), (3, true));
+    assert_eq!((chobits.available, chobits.extras, chobits.matched), (3, 2, true));
+    let d = library::get(&core.db, chobits.id).await.unwrap();
+    let extras: Vec<_> = d.episodes.iter().filter(|e| e.season == Some(0)).collect();
+    assert_eq!(extras.len(), 2);
+    assert_eq!(d.episodes.last().unwrap().label.as_deref(), Some("Bonus - Sumomo and Kotoko deliver"), "extras sort last");
+
+    // One unnumbered file of a 12-episode show is a compilation, not "episode 1".
+    let alt = all.iter().find(|m| m.title == "FLCL Alternative").unwrap();
+    assert_eq!((alt.available, alt.extras), (0, 1));
 
     // Rescan changes nothing.
     library::scan(&core.db, &lib, &catalog()).await.unwrap();
@@ -183,7 +196,7 @@ async fn scan_is_idempotent_and_respects_manual_matches() {
     std::fs::remove_file(lib.join("Chobits/Chobits [1080p;H265] (2002)/Chobits - 03.mkv")).unwrap();
     library::scan(&core.db, &lib, &catalog()).await.unwrap();
     let d = library::get(&core.db, chobits.id).await.unwrap();
-    assert_eq!(d.episodes.len(), 3);
+    assert_eq!(d.episodes.len(), 5);
     assert!(d.episodes[2].file_path.is_none());
 
     core.shutdown().await;
@@ -209,6 +222,7 @@ async fn imports_finished_download_with_hardlinks_and_sidecars() {
         .execute(&core.db)
         .await
         .unwrap();
+    // librqbit gives a multi-file torrent its own folder as output folder.
     let d = DownloadInfo {
         info_hash: hash.clone(),
         name: "[Grp] Sonny Boy (01-02) [1080p]".into(),
@@ -216,13 +230,9 @@ async fn imports_finished_download_with_hardlinks_and_sidecars() {
         progress: 1.0,
         total_bytes: 3,
         done_bytes: 3,
-        uploaded_bytes: 0,
-        ratio: 0.0,
-        down_speed: 0,
-        up_speed: 0,
-        eta_secs: None,
-        path: dl.to_string_lossy().into_owned(),
-        error: None,
+        path: torrent_dir.to_string_lossy().into_owned(),
+        content_path: torrent_dir.to_string_lossy().into_owned(),
+        ..Default::default()
     };
 
     let res = library::import_finished(&core.db, &lib, std::slice::from_ref(&d), &catalog()).await.unwrap();
@@ -273,13 +283,9 @@ async fn import_uses_the_followed_show_without_guessing() {
         progress: 1.0,
         total_bytes: 1,
         done_bytes: 1,
-        uploaded_bytes: 0,
-        ratio: 0.0,
-        down_speed: 0,
-        up_speed: 0,
-        eta_secs: None,
         path: dl.to_string_lossy().into_owned(),
-        error: None,
+        content_path: dl.join("[Grp] KnM S2 - 04 [1080p].mkv").to_string_lossy().into_owned(),
+        ..Default::default()
     };
 
     let res = library::import_finished(&core.db, &lib, &[d], &FakeMatcher(vec![])).await.unwrap();
@@ -304,7 +310,7 @@ async fn live_scan() {
     let r = library::scan(&core.db, Path::new(&dir), &m).await.unwrap();
     eprintln!("{r:?}");
     for s in library::list(&core.db).await.unwrap() {
-        eprintln!("{:<28} {:?} {:<6} files={} matched={}", s.title, s.year, s.format.unwrap_or_default(), s.available, s.matched);
+        eprintln!("{:<28} {:?} {:<6} files={}/{:?} extras={} matched={}", s.title, s.year, s.format.unwrap_or_default(), s.available, s.total_episodes, s.extras, s.matched);
     }
     core.shutdown().await;
     let _ = std::fs::remove_dir_all(&root);

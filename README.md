@@ -3,17 +3,18 @@
 One desktop app (Windows, Linux; Android build available) that finds, downloads, organizes and plays anime, movies and TV. It replaces a Sonarr/Radarr/Prowlarr/qBittorrent/Jellyfin stack with a single process that runs **only while it's open**.
 
 - **Kill switch by design:** no service, no autostart, no tray by default. Closing the window stops torrents, DHT, background checks and the mpv player. Nothing keeps running.
-- **Files stay yours:** downloads and your library are plain files in a folder you choose (default `~/media`). Your existing folders are indexed where they are and never moved.
+- **Files stay yours:** downloads and your library are plain files in a folder you choose (default `Videos/sea_guy`). Your existing folders are indexed where they are and never moved.
 
 ## Features
 
 | Area | What it does |
 |---|---|
-| **Search** | Anime: nyaa (RSS) + AnimeTosho. Movies/TV: YTS, The Pirate Bay, Knaben (meta-search), BitSearch, Torrents-CSV. Plus any Torznab indexer (Jackett, Prowlarr, ...). Results from all sources are merged by info hash and ranked by your preferences. |
+| **Search** | Anime: nyaa (RSS) + AnimeTosho. Movies/TV: YTS, The Pirate Bay, Knaben (meta-search), BitSearch, Torrents-CSV. Plus any Torznab indexer (Jackett, Prowlarr, ...). Results from all sources are merged by info hash and ranked by your preferences. Searches stay put when you switch tabs. |
+| **Watch later** | **☆ Later** on a search result saves it to the Library (matched to its show/movie) without downloading. Download it from the show page whenever you want, or follow the show. |
 | **Release parsing** | Reads names like `[Group] Show - 05v2 (1080p) [ABCD1234].mkv` or `Show.S01E03.1080p.WEB-DL.x264-GRP`: title, season, episode(s), group, resolution, source, codecs, audio, dual-audio, batch. |
-| **Downloads** | Built-in torrent engine (librqbit). Pause/resume/remove, speed limits, stop seeding at a ratio, resumes after restart. |
+| **Downloads** | Built-in torrent engine (librqbit). Pause/resume/remove, **Stop all**, speed limits, stop seeding at a ratio, resumes after restart. Per torrent: total uploaded and ratio across sessions, active time, peers, import status (with retry). Engine uptime and session totals at the top. UPnP port forwarding so seeding works behind a router. |
 | **VPN kill switch** | Pick your VPN adapter in Settings: torrents won't start without it, and stop within 2 seconds if it drops. They restart when it's back. |
-| **Library** | Scan existing folders, match them to AniList (anime, no key needed) or TMDB (movies/TV, free key). Posters, descriptions, episode lists, "Fix match" when a guess is wrong. |
+| **Library** | Opens on startup and refreshes itself: finished downloads and folders you drop in are picked up automatically (rescan every 10 min). Matched to AniList (anime) and IMDb via Cinemeta (movies/TV), both without keys, or TMDB if you add a key. Posters, descriptions, episode lists, specials/recaps/bonus files as "extras", "Fix match" when a guess is wrong. |
 | **Import** | Finished downloads are hardlinked into `Anime/<Title (Year)>/Season 01/<Title> - S01E03 [group].mkv` or `Movies/<Title (Year)>/`, subtitles and audio tracks included. The torrent keeps seeding from `Downloads/`; no extra disk space used. |
 | **Playback** | mpv with your audio/subtitle language order (global or per show), external `.ass`/`.mka` files and `Fonts/` folders picked up automatically. Resume where you stopped; episodes are marked watched at the end or at 90%. |
 | **Follow shows** | While the app is open, followed shows are checked every 30 minutes and new episodes download automatically. Strict matching: the wrong season or a spin-off isn't grabbed. Finished shows get one complete batch. |
@@ -29,13 +30,13 @@ One desktop app (Windows, Linux; Android build available) that finds, downloads,
 
 **Requirements:** [mpv](https://mpv.io) for playback (`scoop install extras/mpv`), auto-detected from PATH or Scoop, or set its path in Settings. WebView2 is preinstalled on Windows 11.
 
-**Portable mode:** put an empty file named `portable` next to the exe and all state lives in a `data/` folder beside it. Otherwise state is in `%APPDATA%\sea_guy` (Linux: `~/.local/share/sea_guy`).
+**Portable mode:** put an empty file named `portable` next to the exe and all state lives in a `data/` folder beside it (library defaults to `data/media`). Otherwise state is in `%APPDATA%\sea_guy` (Linux: `~/.local/share/sea_guy`).
 
 ## Using it
 
-1. **Settings:** set your library folder, audio/subtitle languages (e.g. `jpn, eng` / `eng, por`), and optionally your VPN adapter, a TMDB key (movies) and an OpenSubtitles key.
-2. **Library → Scan library:** indexes your existing folders and matches them. Fix any wrong match from the show page.
-3. **Search:** choose Anime / Movies / TV / All, press **Download** on a result. It shows up in **Downloads** and is imported into the library when finished.
+1. **Settings:** set your library folder, audio/subtitle languages (e.g. `jpn, eng` / `eng, por`), and optionally your VPN adapter and an OpenSubtitles key. Use a folder of its own: don't point it at another tool's downloads.
+2. **Library:** opens first. Folders already in the library directory are indexed automatically (or press **Scan library**). Fix any wrong match from the show page.
+3. **Search:** All / Anime / Movies / TV, press **Download** on a result, or **☆ Later** to keep it for later. Downloads show up in **Downloads** and land in the library when finished.
 4. **Play:** open a show, press **Play / Resume**. Mark episodes watched, set per-show languages, or press **Subs** to fetch subtitles.
 5. **Follow:** on a show page press **☆ Follow**, or **+ Add show** in the Library for something not on disk yet.
 
@@ -43,15 +44,16 @@ One desktop app (Windows, Linux; Android build available) that finds, downloads,
 
 | Setting | Notes |
 |---|---|
-| Library folder | Downloads go to `<library>/Downloads`, imports to `Anime/` and `Movies/`. |
+| Library folder | Downloads go to `<library>/Downloads`, imports to `Anime/`, `Movies/` and `TV/`. |
 | Audio / subtitle languages | ISO 639-2 codes in order of preference, passed to mpv. Each show can override them. |
 | VPN kill switch | Adapter that must be up for torrents to run. Off = any network. |
-| Speed limits, seed ratio | KiB/s (0 = unlimited); seeding pauses at the ratio. |
+| Speed limits, seed ratio | KiB/s (0 = unlimited); seeding pauses at the ratio (counted across sessions). |
+| UPnP | Opens the torrent port on your router so peers can reach you; without it you rarely upload. Skipped when a VPN adapter is set. |
 | Release preferences | Resolution, dual-audio, HEVC, preferred/blocked groups, minimum seeders. Separate movie profile with a size cap (15 GiB by default). |
 | Follow interval | Minutes between new-episode checks (0 = off). Only while the app is open. |
 | Sources | Turn built-in sources on/off. |
 | Torznab indexers | URL + API key + categories, with a Test button. |
-| TMDB / OpenSubtitles keys | Free; needed for movie metadata and for subtitles. |
+| TMDB / OpenSubtitles keys | Free. TMDB is optional (movies/TV match via Cinemeta without it); OpenSubtitles is needed for the Subs button. |
 
 ## Building from source
 
@@ -79,7 +81,8 @@ crates/core   sea_core: everything except UI (no Tauri dependency)
   src/indexers    nyaa, AnimeTosho, public JSON indexers, Torznab; merge + rank
   src/torrent.rs  librqbit engine + VPN guard
   src/library.rs  folder scan, matching, import
-  src/metadata    AniList, TMDB, title matching
+  src/metadata    AniList, Cinemeta (IMDb), TMDB, title matching
+  src/watchlist.rs  Watch later
   src/player.rs   mpv + JSON IPC
   src/automation.rs  follow/auto-grab rules
   src/subs.rs     OpenSubtitles

@@ -6,7 +6,10 @@ async fn settings_roundtrip_and_shutdown() {
     let _ = std::fs::remove_dir_all(&dir);
 
     let core = Core::start(AppPaths::at(&dir)).await.unwrap();
-    assert_eq!(core.settings().await.unwrap(), Settings::default());
+    // Portable data dirs (and tests) keep the library beside the data.
+    let first = core.settings().await.unwrap();
+    assert_eq!(first.library_dir, dir.join("media"));
+    assert_eq!(first, Settings { library_dir: dir.join("media"), ..Default::default() });
 
     let s = Settings { audio_langs: vec!["eng".into()], bind_interface: Some("wg0".into()), ..Default::default() };
     core.save_settings(&s).await.unwrap();

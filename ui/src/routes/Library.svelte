@@ -1,9 +1,12 @@
 <script lang="ts">
+  import { onDestroy } from "svelte";
   import { api, type FollowReport, type MediaSummary, type ScanReport } from "../lib/api";
   import AddShow from "../lib/AddShow.svelte";
   import MediaView from "../lib/MediaView.svelte";
 
-  type Filter = "all" | "anime" | "movie" | "unmatched";
+  let { active = true }: { active?: boolean } = $props();
+
+  type Filter = "all" | "anime" | "movie" | "later" | "unmatched";
 
   let items = $state<MediaSummary[]>([]);
   let filter = $state<Filter>("all");
@@ -55,17 +58,34 @@
     items.filter((m) => {
       if (filter === "anime" && m.kind === "movie") return false;
       if (filter === "movie" && m.kind !== "movie") return false;
+      if (filter === "later" && !m.watchlist) return false;
       if (filter === "unmatched" && m.matched) return false;
       return !query || m.title.toLowerCase().includes(query.toLowerCase());
     }),
   );
   const unmatchedCount = $derived(items.filter((m) => !m.matched).length);
+  const laterCount = $derived(items.filter((m) => m.watchlist).length);
+  const filters = $derived([
+    ["all", "All"],
+    ["anime", "Shows"],
+    ["movie", "Movies"],
+    ["later", `Watch later (${laterCount})`],
+    ["unmatched", `Unmatched (${unmatchedCount})`],
+  ]);
 
+  // Imports and background rescans land in the database; pick them up while visible.
   load();
+  const timer = setInterval(() => {
+    if (active && selected == null && !scanning) load();
+  }, 5000);
+  onDestroy(() => clearInterval(timer));
+  $effect(() => {
+    if (active) load();
+  });
 </script>
 
 {#if selected != null}
-  <MediaView id={selected} onback={() => { selected = null; load(); }} />
+  <MediaView id={selected} {active} onback={() => { selected = null; load(); }} />
 {:else}
   <div class="head">
     <h1>Library</h1>
@@ -107,7 +127,7 @@
 
   <div class="bar">
     <div class="tabs">
-      {#each [["all", "All"], ["anime", "Anime"], ["movie", "Movies"], ["unmatched", `Unmatched (${unmatchedCount})`]] as [id, label]}
+      {#each filters as [id, label]}
         <button class:active={filter === id} onclick={() => (filter = id as Filter)}>{label}</button>
       {/each}
     </div>
@@ -115,7 +135,13 @@
   </div>
 
   {#if items.length === 0 && !scanning}
-    <p class="muted">Empty. Press <b>Scan library</b> to index the folders in your library directory. Files are never moved.</p>
+    <p class="muted">
+      Empty. Downloads appear here once they finish, and folders you put in your library directory are picked up
+      automatically (or press <b>Scan library</b>). Files are never moved.
+    </p>
+  {/if}
+  {#if filter === "later" && laterCount === 0}
+    <p class="muted">Nothing saved. In Search, press <b>☆ Later</b> on a result to keep it here without downloading it.</p>
   {/if}
 
   <div class="grid">
@@ -128,9 +154,15 @@
             <div class="placeholder">{m.matched ? m.title.slice(0, 1) : "?"}</div>
           {/if}
           {#if !m.matched}<span class="badge warn-badge">unmatched</span>{/if}
-          {#if m.followed}<span class="badge follow-badge" title="Following">★</span>{/if}
-          {#if m.kind !== "movie" && m.available > 0}
-            <span class="badge count">{m.available}{m.total_episodes ? `/${m.total_episodes}` : ""}</span>
+          {#if m.followed}<span class="badge follow-badge" title="Following">★</span>
+          {:else if m.watchlist}<span class="badge follow-badge" title="Watch later">☆</span>{/if}
+          {#if m.kind !== "movie" && (m.available > 0 || m.extras > 0)}
+            <span class="badge count">
+              {#if m.available > 0}{m.available}{m.total_episodes ? `/${m.total_episodes}` : ""}{/if}
+              {#if m.extras > 0}<span class="muted">{m.available > 0 ? " + " : ""}{m.extras} extra{m.extras > 1 ? "s" : ""}</span>{/if}
+            </span>
+          {:else if m.available === 0 && m.extras === 0 && m.saved_releases > 0}
+            <span class="badge count">{m.saved_releases} saved</span>
           {/if}
         </div>
         <div class="title" title={m.title}>{m.title}</div>

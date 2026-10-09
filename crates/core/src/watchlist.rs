@@ -1,0 +1,137 @@
+//! "Watch later": releases saved from Search without downloading them. Each
+//! one is attached to a library entry (matched like an import would be), so
+//! it shows up in the Library and can be downloaded or followed from there.
+
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use sqlx::SqlitePool;
+
+use crate::indexers::Scope;
+use crate::library::{self, Matcher};
+use crate::metadata::{MatchQuery, MATCH_THRESHOLD};
+use crate::parser;
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct SavedRelease {
+    pub id: i64,
+    pub media_id: Option<i64>,
+    pub title: String,
+    pub link: String,
+    pub size_bytes: Option<i64>,
+    pub seeders: Option<i64>,
+    pub indexer_name: String,
+    pub saved_at: String,
+}
+
+/// The parts of a search result worth keeping.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SaveRequest {
+    pub title: String,
+    pub magnet: Option<String>,
+    pub torrent_url: Option<String>,
+    pub size_bytes: Option<u64>,
+    pub seeders: Option<u32>,
+    #[serde(default)]
+    pub indexer_name: String,
+}
+
+/// What a release name looks like to the matcher.
+pub fn match_query(release_name: &str, scope: Scope) -> MatchQuery {
+    let rel = parser::parse(release_name);
+    let single_feature = rel.episodes.is_none() && rel.season.is_none() && !rel.batch;
+    MatchQuery {
+        title: rel.title,
+        year: rel.year,
+        season: rel.season,
+        movie_like: scope == Scope::Movies || (scope != Scope::Anime && single_feature && rel.year.is_some()),
+    }
+}
+
+/// Save a release for later. Returns the library entry it was filed under.
+pub async fn save(db: &SqlitePool, r: &SaveRequest, scope: Scope, matcher: &impl Matcher) -> Result<i64> {
+    let link = r
+        .magnet
+        .clone()
+        .or_else(|| r.torrent_url.clone())
+        .ok_or_else(|| anyhow::anyhow!("this result has no magnet or torrent link"))?;
+    let q = match_query(&r.title, scope);
+    let found = matcher.find(&q).await?.filter(|(_, s)| *s >= MATCH_THRESHOLD).map(|(m, _)| m);
+    let media_id = match found {
+        Some(meta) => library::upsert_meta(db, &meta, None).await?,
+        None => {
+            // Unmatched: reuse an earlier unmatched entry with the same title.
+            let existing: Option<i64> = sqlx::query_scalar(
+                "SELECT id FROM media WHERE path IS NULL AND anilist_id IS NULL AND tmdb_id IS NULL
+                 AND imdb_id IS NULL AND title = ? COLLATE NOCASE",
+            )
+            .bind(&q.title)
+            .fetch_optional(db)
+            .await?;
+            match existing {
+                Some(id) => id,
+                None => library::insert_unmatched(db, &q, None).await?,
+            }
+        }
+    };
+    sqlx::query("UPDATE media SET watchlist = 1 WHERE id = ?").bind(media_id).execute(db).await?;
+    sqlx::query(
+        "INSERT INTO saved_releases (media_id, title, link, size_bytes, seeders, indexer_name) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(link) DO UPDATE SET media_id = excluded.media_id, seeders = excluded.seeders",
+    )
+    .bind(media_id)
+    .bind(&r.title)
+    .bind(&link)
+    .bind(r.size_bytes.map(|s| s as i64))
+    .bind(r.seeders.map(i64::from))
+    .bind(&r.indexer_name)
+    .execute(db)
+    .await?;
+    Ok(media_id)
+}
+
+pub async fn saved_for(db: &SqlitePool, media_id: i64) -> Result<Vec<SavedRelease>> {
+    Ok(sqlx::query_as(
+        "SELECT id, media_id, title, link, size_bytes, seeders, indexer_name, saved_at
+         FROM saved_releases WHERE media_id = ? ORDER BY saved_at DESC, id DESC",
+    )
+    .bind(media_id)
+    .fetch_all(db)
+    .await?)
+}
+
+pub async fn get(db: &SqlitePool, id: i64) -> Result<SavedRelease> {
+    sqlx::query_as(
+        "SELECT id, media_id, title, link, size_bytes, seeders, indexer_name, saved_at FROM saved_releases WHERE id = ?",
+    )
+    .bind(id)
+    .fetch_optional(db)
+    .await?
+    .ok_or_else(|| anyhow::anyhow!("saved release not found"))
+}
+
+pub async fn remove(db: &SqlitePool, id: i64) -> Result<()> {
+    sqlx::query("DELETE FROM saved_releases WHERE id = ?").bind(id).execute(db).await?;
+    Ok(())
+}
+
+/// Take an entry off the Watch later list (its saved releases go too).
+/// Entries that only existed for the list (no files, not followed) are removed.
+pub async fn unlist(db: &SqlitePool, media_id: i64) -> Result<()> {
+    sqlx::query("DELETE FROM saved_releases WHERE media_id = ?").bind(media_id).execute(db).await?;
+    sqlx::query("UPDATE media SET watchlist = 0 WHERE id = ?").bind(media_id).execute(db).await?;
+    sqlx::query(
+        "DELETE FROM media WHERE id = ? AND path IS NULL AND followed = 0
+         AND NOT EXISTS (SELECT 1 FROM episodes WHERE media_id = media.id)
+         AND NOT EXISTS (SELECT 1 FROM downloads WHERE media_id = media.id)",
+    )
+    .bind(media_id)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Put an existing library entry on the list (no release attached).
+pub async fn list_media(db: &SqlitePool, media_id: i64) -> Result<()> {
+    sqlx::query("UPDATE media SET watchlist = 1 WHERE id = ?").bind(media_id).execute(db).await?;
+    Ok(())
+}

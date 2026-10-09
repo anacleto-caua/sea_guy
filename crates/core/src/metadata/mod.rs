@@ -1,8 +1,10 @@
-//! Title metadata: AniList for anime (no key needed), TMDB for movies/series.
+//! Title metadata: AniList for anime (no key needed), TMDB for movies/series
+//! when a key is set, Cinemeta (IMDb ids, no key) otherwise.
 //! Separate from indexers on purpose, so a blocked torrent site never
 //! breaks browsing the library.
 
 pub mod anilist;
+pub mod cinemeta;
 pub mod tmdb;
 
 use serde::{Deserialize, Serialize};
@@ -12,6 +14,8 @@ use serde::{Deserialize, Serialize};
 pub enum MetaSource {
     Anilist,
     Tmdb,
+    /// Cinemeta; ids are IMDb numbers without the "tt".
+    Imdb,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -134,11 +138,31 @@ pub fn similarity(a: &str, b: &str) -> f64 {
 pub fn normalize(s: &str) -> String {
     s.to_lowercase()
         .chars()
+        .map(fold_accent)
         .map(|c| if c.is_alphanumeric() { c } else { ' ' })
         .collect::<String>()
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// "Malèna" and "Malena" are the same title.
+fn fold_accent(c: char) -> char {
+    match c {
+        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' => 'a',
+        'ç' | 'ć' | 'č' => 'c',
+        'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ę' | 'ě' => 'e',
+        'ì' | 'í' | 'î' | 'ï' | 'ī' => 'i',
+        'ñ' | 'ń' | 'ň' => 'n',
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' => 'o',
+        'ù' | 'ú' | 'û' | 'ü' | 'ū' | 'ů' => 'u',
+        'ý' | 'ÿ' => 'y',
+        'š' | 'ś' => 's',
+        'ž' | 'ź' | 'ż' => 'z',
+        'ł' => 'l',
+        'ř' => 'r',
+        c => c,
+    }
 }
 
 fn mentions_season(title: &str, n: u32) -> bool {

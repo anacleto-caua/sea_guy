@@ -34,7 +34,9 @@ pub struct EngineConfig {
     /// KiB/s, 0 = unlimited.
     pub download_kib: u32,
     pub upload_kib: u32,
-    pub seed_ratio: Option<f32>,
+    /// Ask the router to forward our listen port, so peers can connect to us
+    /// (without it, seeding mostly doesn't happen behind NAT).
+    pub upnp: bool,
 }
 
 impl EngineConfig {
@@ -45,7 +47,7 @@ impl EngineConfig {
             interface: s.bind_interface.clone().filter(|i| !i.trim().is_empty()),
             download_kib: s.download_limit,
             upload_kib: s.upload_limit,
-            seed_ratio: s.seed_ratio,
+            upnp: s.upnp,
         }
     }
 }
@@ -60,9 +62,10 @@ pub enum EngineStatus {
     Stopped,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum DownloadState {
+    #[default]
     Initializing,
     Downloading,
     Seeding,
@@ -72,7 +75,7 @@ pub enum DownloadState {
     Blocked,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct DownloadInfo {
     pub info_hash: String,
     pub name: String,
@@ -81,14 +84,33 @@ pub struct DownloadInfo {
     pub progress: f64,
     pub total_bytes: u64,
     pub done_bytes: u64,
+    /// Uploaded since the app started (librqbit doesn't persist it).
     pub uploaded_bytes: u64,
+    /// Downloaded from peers since the app started.
+    pub fetched_bytes: u64,
     pub ratio: f64,
+    /// Connected peers.
+    pub peers: u32,
     /// Bytes per second.
     pub down_speed: u64,
     pub up_speed: u64,
     pub eta_secs: Option<u64>,
+    /// Folder the torrent writes into.
     pub path: String,
+    /// The content itself: the file of a single-file torrent, else `path`.
+    pub content_path: String,
     pub error: Option<String>,
+}
+
+/// Engine-wide numbers for the Downloads header.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct SessionInfo {
+    pub uptime_secs: u64,
+    pub uploaded_bytes: u64,
+    pub fetched_bytes: u64,
+    pub peers: u32,
+    pub down_speed: u64,
+    pub up_speed: u64,
 }
 
 struct Inner {
@@ -125,7 +147,7 @@ impl TorrentEngine {
     /// rate limits apply live.
     pub async fn reconfigure(&self, cfg: EngineConfig) {
         let mut g = self.inner.lock().await;
-        let restart = g.cfg.interface != cfg.interface || g.cfg.download_dir != cfg.download_dir;
+        let restart = g.cfg.interface != cfg.interface || g.cfg.download_dir != cfg.download_dir || g.cfg.upnp != cfg.upnp;
         g.cfg = cfg;
         if restart {
             if let Some(s) = g.session.take() {
@@ -172,6 +194,45 @@ impl TorrentEngine {
     pub async fn resume(&self, info_hash: &str) -> Result<()> {
         let (s, h) = self.handle(info_hash).await?;
         s.unpause(&h).await
+    }
+
+    /// Pause every torrent ("Stop all"). Returns how many were paused.
+    pub async fn pause_all(&self) -> Result<usize> {
+        let s = self.session().await?;
+        let live: Vec<Arc<ManagedTorrent>> = s.with_torrents(|it| {
+            it.filter(|(_, t)| !matches!(t.stats().state, TorrentStatsState::Paused | TorrentStatsState::Error))
+                .map(|(_, t)| t.clone())
+                .collect()
+        });
+        for t in &live {
+            s.pause(t).await?;
+        }
+        Ok(live.len())
+    }
+
+    pub async fn resume_all(&self) -> Result<usize> {
+        let s = self.session().await?;
+        let paused: Vec<Arc<ManagedTorrent>> = s.with_torrents(|it| {
+            it.filter(|(_, t)| matches!(t.stats().state, TorrentStatsState::Paused)).map(|(_, t)| t.clone()).collect()
+        });
+        for t in &paused {
+            s.unpause(t).await?;
+        }
+        Ok(paused.len())
+    }
+
+    /// None while the session is down (starting, blocked by the VPN guard...).
+    pub async fn session_info(&self) -> Option<SessionInfo> {
+        let s = self.inner.lock().await.session.clone()?;
+        let st = s.stats_snapshot();
+        Some(SessionInfo {
+            uptime_secs: st.uptime_seconds,
+            uploaded_bytes: st.counters.uploaded_bytes,
+            fetched_bytes: st.counters.fetched_bytes,
+            peers: st.peers.live,
+            down_speed: st.download_speed.as_bytes(),
+            up_speed: st.upload_speed.as_bytes(),
+        })
     }
 
     pub async fn remove(&self, info_hash: &str, delete_files: bool) -> Result<()> {
@@ -254,26 +315,8 @@ impl TorrentEngine {
                     Err(e) => g.status = EngineStatus::Failed { error: format!("{e:#}") },
                 }
             }
-            (None, Some(s)) => {
-                g.status = EngineStatus::Running;
-                if let Some(limit) = g.cfg.seed_ratio {
-                    let done: Vec<Arc<ManagedTorrent>> = s.with_torrents(|it| {
-                        it.filter(|(_, t)| {
-                            let st = t.stats();
-                            st.finished
-                                && matches!(st.state, TorrentStatsState::Live)
-                                && st.total_bytes > 0
-                                && st.uploaded_bytes as f64 / st.total_bytes as f64 >= limit as f64
-                        })
-                        .map(|(_, t)| t.clone())
-                        .collect()
-                    });
-                    for t in done {
-                        tracing::info!("seed ratio reached, pausing {:?}", t.name());
-                        let _ = s.pause(&t).await;
-                    }
-                }
-            }
+            // The seed ratio is enforced by Core on lifetime totals.
+            (None, Some(_)) => g.status = EngineStatus::Running,
         }
     }
 
@@ -292,7 +335,11 @@ impl TorrentEngine {
                 }),
                 ..Default::default()
             }),
-            listen: Some(Default::default()),
+            listen: Some(librqbit::ListenerOptions {
+                // UPnP talks to the local router, which a VPN bypasses; skip it then.
+                enable_upnp_port_forwarding: cfg.upnp && cfg.interface.is_none(),
+                ..Default::default()
+            }),
             cancellation_token: Some(self.shutdown.child_token()),
             ratelimits: LimitsConfig { download_bps: kib(cfg.download_kib), upload_bps: kib(cfg.upload_kib) },
             // librqbit can't bind sockets to a device on Windows; the guard covers it there.
@@ -322,11 +369,19 @@ fn info(t: &ManagedTorrent) -> DownloadInfo {
         TorrentStatsState::Paused => DownloadState::Paused,
         TorrentStatsState::Error => DownloadState::Error,
     };
-    let (down, up) = st
+    let (down, up, fetched, peers) = st
         .live
         .as_ref()
-        .map(|l| (l.download_speed.as_bytes(), l.upload_speed.as_bytes()))
-        .unwrap_or((0, 0));
+        .map(|l| (l.download_speed.as_bytes(), l.upload_speed.as_bytes(), l.snapshot.fetched_bytes, l.snapshot.peer_stats.live))
+        .unwrap_or((0, 0, 0, 0));
+    let out = t.output_folder().to_path_buf();
+    // Multi-file torrents already get their own sub-folder as output folder.
+    let content = t
+        .with_metadata(|m| match m.file_infos.as_slice() {
+            [single] => out.join(&single.relative_filename),
+            _ => out.clone(),
+        })
+        .unwrap_or_else(|_| out.clone());
     let remaining = st.total_bytes.saturating_sub(st.progress_bytes);
     let ratio = |a: u64, b: u64| if b > 0 { a as f64 / b as f64 } else { 0.0 };
     DownloadInfo {
@@ -337,11 +392,14 @@ fn info(t: &ManagedTorrent) -> DownloadInfo {
         total_bytes: st.total_bytes,
         done_bytes: st.progress_bytes,
         uploaded_bytes: st.uploaded_bytes,
+        fetched_bytes: fetched,
         ratio: ratio(st.uploaded_bytes, st.total_bytes),
+        peers,
         down_speed: down,
         up_speed: up,
         eta_secs: (down > 0 && remaining > 0).then(|| remaining / down),
-        path: t.output_folder().display().to_string(),
+        path: out.display().to_string(),
+        content_path: content.display().to_string(),
         error: st.error,
     }
 }

@@ -9,8 +9,15 @@
     type SearchResult,
   } from "../lib/api";
 
+  let { active = true }: { active?: boolean } = $props();
+
   let query = $state("");
-  let scope = $state<Scope>("anime");
+  let scope = $state<Scope>("all");
+  let input = $state<HTMLInputElement | null>(null);
+  // Focus the box when the tab is opened, without clearing anything.
+  $effect(() => {
+    if (active && !resp) input?.focus();
+  });
   let loading = $state(false);
   let resp = $state<SearchResponse | null>(null);
   let error = $state("");
@@ -18,6 +25,18 @@
   // Per-result download state, keyed like the list.
   let grabbing = $state<Record<string, "adding" | "added" | string>>({});
   const key = (r: SearchResult) => r.info_hash ?? r.title;
+  // Watch later: "saving" | "saved" | error text.
+  let saving = $state<Record<string, string>>({});
+
+  async function later(r: SearchResult) {
+    saving[key(r)] = "saving";
+    try {
+      await api.saveForLater(r, scope);
+      saving[key(r)] = "saved";
+    } catch (e) {
+      saving[key(r)] = String(e);
+    }
+  }
 
   async function grab(r: SearchResult) {
     const link = r.magnet ?? r.torrent_url;
@@ -62,7 +81,11 @@
     <option value="tv">TV</option>
     <option value="all">All</option>
   </select>
-  <input bind:value={query} placeholder={scope === "movies" ? "Movie title, e.g. some movie 2019" : "Show name, e.g. frieren 1080p"} />
+  <input
+    bind:this={input}
+    bind:value={query}
+    placeholder={scope === "movies" ? "Movie title, e.g. some movie 2019" : "Show or movie, e.g. frieren 1080p"}
+  />
   <button class="primary" type="submit" disabled={loading}>{loading ? "Searching…" : "Search"}</button>
 </form>
 
@@ -113,6 +136,17 @@
               {grabbing[key(r)] === "adding" ? "Fetching…" : "Download"}
             </button>
           {/if}
+          <button
+            class="later"
+            title="Save to Watch later in the Library without downloading it now"
+            onclick={() => later(r)}
+            disabled={saving[key(r)] === "saving" || saving[key(r)] === "saved" || !(r.magnet || r.torrent_url)}
+          >
+            {saving[key(r)] === "saved" ? "✓ Saved" : saving[key(r)] === "saving" ? "Saving…" : "☆ Later"}
+          </button>
+          {#if saving[key(r)] && !["saving", "saved"].includes(saving[key(r)])}
+            <span class="err" title={saving[key(r)]}>save failed</span>
+          {/if}
           <button class="link" onclick={() => copyMagnet(r)} disabled={!r.magnet}>
             {copied === key(r) ? "Copied" : "Copy magnet"}
           </button>
@@ -152,6 +186,7 @@
   .seeds { color: var(--ok); font-weight: 600; }
   .actions { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
   .score { font-size: 11px; }
+  .later { padding: 3px 10px; font-size: 12px; }
   .link { background: none; border: none; padding: 0; font-size: 12px; color: var(--muted); }
   .link:hover { color: var(--accent); }
   .err { color: var(--danger); font-size: 12px; cursor: help; }

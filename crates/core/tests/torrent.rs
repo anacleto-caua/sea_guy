@@ -13,7 +13,7 @@ fn cfg(tag: &str, interface: Option<&str>) -> EngineConfig {
         interface: interface.map(str::to_string),
         download_kib: 0,
         upload_kib: 0,
-        seed_ratio: Some(1.0),
+        upnp: false,
     }
 }
 
@@ -87,6 +87,9 @@ async fn live_download() {
 
     let added = tokio::time::timeout(Duration::from_secs(90), engine.add(BBB)).await.expect("metadata timeout").unwrap();
     eprintln!("added: {} ({} bytes)", added.name, added.total_bytes);
+    // Multi-file torrent: librqbit's output folder is already <downloads>/<name>.
+    assert_eq!(std::path::Path::new(&added.content_path), dl_dir.join(&added.name));
+    assert_eq!(added.content_path, added.path);
 
     let mut best = 0;
     for _ in 0..30 {
