@@ -1,0 +1,8 @@
+/target
+node_modules/
+/ui/dist
+*.db
+*.db-shm
+*.db-wal
+/.claude
+/crates/app/gen

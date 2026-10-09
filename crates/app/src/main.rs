@@ -1,0 +1,132 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use sea_core::indexers::SearchResponse;
+use sea_core::torrent::{DownloadInfo, EngineStatus};
+use sea_core::{net, parser, paths::AppPaths, Core, Settings};
+use serde::Serialize;
+use tauri::{Manager, RunEvent, State};
+
+type CmdResult<T> = Result<T, String>;
+
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+#[derive(Serialize)]
+struct AppInfo {
+    version: &'static str,
+    data_dir: String,
+    portable: bool,
+}
+
+#[tauri::command]
+fn app_info(core: State<'_, Core>) -> AppInfo {
+    AppInfo {
+        version: env!("CARGO_PKG_VERSION"),
+        data_dir: core.paths.data_dir.display().to_string(),
+        portable: core.paths.portable,
+    }
+}
+
+#[tauri::command]
+async fn get_settings(core: State<'_, Core>) -> CmdResult<Settings> {
+    core.settings().await.map_err(err)
+}
+
+#[tauri::command]
+async fn save_settings(core: State<'_, Core>, settings: Settings) -> CmdResult<()> {
+    core.save_settings(&settings).await.map_err(err)
+}
+
+#[tauri::command]
+fn parse_release(name: String) -> parser::Release {
+    parser::parse(&name)
+}
+
+#[tauri::command]
+async fn search(core: State<'_, Core>, query: String) -> CmdResult<SearchResponse> {
+    core.search(&query).await.map_err(err)
+}
+
+#[tauri::command]
+async fn download(core: State<'_, Core>, release_name: String, magnet: String) -> CmdResult<DownloadInfo> {
+    core.download(&release_name, &magnet).await.map_err(err)
+}
+
+#[tauri::command]
+async fn list_downloads(core: State<'_, Core>) -> CmdResult<Vec<DownloadInfo>> {
+    Ok(core.torrents.list().await)
+}
+
+#[tauri::command]
+async fn engine_status(core: State<'_, Core>) -> CmdResult<EngineStatus> {
+    Ok(core.torrents.status().await)
+}
+
+#[tauri::command]
+async fn pause_download(core: State<'_, Core>, info_hash: String) -> CmdResult<()> {
+    core.torrents.pause(&info_hash).await.map_err(err)
+}
+
+#[tauri::command]
+async fn resume_download(core: State<'_, Core>, info_hash: String) -> CmdResult<()> {
+    core.torrents.resume(&info_hash).await.map_err(err)
+}
+
+#[tauri::command]
+async fn remove_download(core: State<'_, Core>, info_hash: String, delete_files: bool) -> CmdResult<()> {
+    core.torrents.remove(&info_hash, delete_files).await.map_err(err)
+}
+
+#[tauri::command]
+fn list_interfaces() -> Vec<net::Interface> {
+    net::list_interfaces()
+}
+
+/// Reveal a folder in the OS file manager.
+#[tauri::command]
+fn open_path(path: String) -> CmdResult<()> {
+    #[cfg(windows)]
+    let program = "explorer";
+    #[cfg(target_os = "macos")]
+    let program = "open";
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let program = "xdg-open";
+    std::process::Command::new(program).arg(&path).spawn().map(|_| ()).map_err(err)
+}
+
+fn main() {
+    let app = tauri::Builder::default()
+        .setup(|app| {
+            let core = tauri::async_runtime::block_on(Core::start(AppPaths::detect()))?;
+            app.manage(core);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            app_info,
+            get_settings,
+            save_settings,
+            parse_release,
+            search,
+            download,
+            list_downloads,
+            engine_status,
+            pause_download,
+            resume_download,
+            remove_download,
+            list_interfaces,
+            open_path,
+        ])
+        .build(tauri::generate_context!())
+        .expect("failed to build sea_guy");
+
+    // Kill switch: closing the last window exits the process, and on exit
+    // every background task is cancelled before the runtime goes away.
+    app.run(|handle, event| {
+        if let RunEvent::Exit = event {
+            if let Some(core) = handle.try_state::<Core>() {
+                tauri::async_runtime::block_on(core.shutdown());
+            }
+        }
+    });
+}

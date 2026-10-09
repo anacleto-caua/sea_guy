@@ -1,0 +1,73 @@
+use std::path::PathBuf;
+
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use sqlx::SqlitePool;
+
+use crate::scoring::Profile;
+
+const KEY: &str = "app";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub library_dir: PathBuf,
+    /// Preferred audio languages, in order (ISO 639-2, as mpv expects).
+    pub audio_langs: Vec<String>,
+    pub sub_langs: Vec<String>,
+    /// Network interface torrents must use (e.g. the VPN adapter). If set and
+    /// the interface is missing, torrents refuse to start.
+    pub bind_interface: Option<String>,
+    /// KiB/s, 0 = unlimited.
+    pub download_limit: u32,
+    pub upload_limit: u32,
+    /// Stop seeding a torrent once it reaches this ratio. None = seed while open.
+    pub seed_ratio: Option<f32>,
+    /// Keep running in the tray while downloads are active instead of exiting on close.
+    pub keep_in_tray: bool,
+    pub tmdb_api_key: Option<String>,
+    /// Release preferences used to rank search results and auto-grab.
+    pub profile: Profile,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        let library_dir = directories::UserDirs::new()
+            .map(|d| d.home_dir().join("media"))
+            .unwrap_or_else(|| PathBuf::from("media"));
+        Self {
+            library_dir,
+            audio_langs: vec!["jpn".into(), "eng".into()],
+            sub_langs: vec!["eng".into()],
+            bind_interface: None,
+            download_limit: 0,
+            upload_limit: 0,
+            seed_ratio: Some(1.0),
+            keep_in_tray: false,
+            tmdb_api_key: None,
+            profile: Profile::default(),
+        }
+    }
+}
+
+impl Settings {
+    pub async fn load(db: &SqlitePool) -> Result<Self> {
+        let row: Option<(String,)> = sqlx::query_as("SELECT value FROM settings WHERE key = ?")
+            .bind(KEY)
+            .fetch_optional(db)
+            .await?;
+        Ok(match row {
+            Some((json,)) => serde_json::from_str(&json)?,
+            None => Self::default(),
+        })
+    }
+
+    pub async fn save(&self, db: &SqlitePool) -> Result<()> {
+        sqlx::query("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+            .bind(KEY)
+            .bind(serde_json::to_string(self)?)
+            .execute(db)
+            .await?;
+        Ok(())
+    }
+}

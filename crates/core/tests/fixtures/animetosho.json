@@ -1,0 +1,31 @@
+[
+  {
+    "id": 900001,
+    "title": "[GroupA] Some Show - 05 (1080p) [0123ABCD].mkv",
+    "link": "https://animetosho.org/view/groupa-some-show-05.n1000001",
+    "timestamp": 1791473462,
+    "status": "complete",
+    "torrent_url": "https://animetosho.org/storage/torrent/aaaa/some-show-05.torrent",
+    "info_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "magnet_uri": "magnet:?xt=urn:btih:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&tr=udp%3A%2F%2Ftracker.example%3A1337%2Fannounce",
+    "seeders": 500,
+    "leechers": 9,
+    "total_size": 1503238553,
+    "num_files": 1,
+    "nyaa_id": 1000001
+  },
+  {
+    "id": 900002,
+    "title": "[GroupC] Some Show - 05 [480p]",
+    "link": "https://animetosho.org/view/groupc-some-show-05.1",
+    "timestamp": 1791470000,
+    "status": "complete",
+    "torrent_url": null,
+    "info_hash": null,
+    "magnet_uri": "magnet:?xt=urn:btih:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC&dn=x",
+    "seeders": null,
+    "leechers": null,
+    "total_size": 300000000,
+    "num_files": 1
+  }
+]

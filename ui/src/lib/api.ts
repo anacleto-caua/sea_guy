@@ -1,0 +1,159 @@
+import { invoke } from "@tauri-apps/api/core";
+
+// Mirrors sea_core::Settings (snake_case, serde).
+export interface Settings {
+  library_dir: string;
+  audio_langs: string[];
+  sub_langs: string[];
+  bind_interface: string | null;
+  download_limit: number;
+  upload_limit: number;
+  seed_ratio: number | null;
+  keep_in_tray: boolean;
+  tmdb_api_key: string | null;
+  profile: Profile;
+}
+
+// Mirrors sea_core::scoring::Profile.
+export interface Profile {
+  resolution: number;
+  prefer_dual_audio: boolean;
+  prefer_hevc: boolean;
+  preferred_groups: string[];
+  blocked_groups: string[];
+  min_seeders: number;
+}
+
+export type IndexerId = "nyaa" | "animetosho";
+
+export interface SearchResult {
+  indexer: IndexerId;
+  title: string;
+  info_hash: string | null;
+  magnet: string | null;
+  torrent_url: string | null;
+  page_url: string | null;
+  size_bytes: number | null;
+  seeders: number | null;
+  leechers: number | null;
+  published: number | null;
+  release: Release;
+  score: number;
+}
+
+export interface SearchResponse {
+  results: SearchResult[];
+  errors: { indexer: IndexerId; message: string }[];
+}
+
+export type Episodes = { single: number } | { range: [number, number] };
+
+// Mirrors sea_core::parser::Release.
+export interface Release {
+  title: string;
+  group: string | null;
+  season: number | null;
+  episodes: Episodes | null;
+  version: number | null;
+  year: number | null;
+  resolution: number | null;
+  source: string | null;
+  video_codec: string | null;
+  bit_depth: number | null;
+  audio: string[];
+  dual_audio: boolean;
+  batch: boolean;
+  checksum: string | null;
+}
+
+export interface AppInfo {
+  version: string;
+  data_dir: string;
+  portable: boolean;
+}
+
+export const api = {
+  appInfo: () => invoke<AppInfo>("app_info"),
+  getSettings: () => invoke<Settings>("get_settings"),
+  saveSettings: (settings: Settings) => invoke<void>("save_settings", { settings }),
+  parseRelease: (name: string) => invoke<Release>("parse_release", { name }),
+  search: (query: string) => invoke<SearchResponse>("search", { query }),
+  download: (releaseName: string, magnet: string) =>
+    invoke<DownloadInfo>("download", { releaseName, magnet }),
+  listDownloads: () => invoke<DownloadInfo[]>("list_downloads"),
+  engineStatus: () => invoke<EngineStatus>("engine_status"),
+  pauseDownload: (infoHash: string) => invoke<void>("pause_download", { infoHash }),
+  resumeDownload: (infoHash: string) => invoke<void>("resume_download", { infoHash }),
+  removeDownload: (infoHash: string, deleteFiles: boolean) =>
+    invoke<void>("remove_download", { infoHash, deleteFiles }),
+  listInterfaces: () => invoke<NetInterface[]>("list_interfaces"),
+  openPath: (path: string) => invoke<void>("open_path", { path }),
+};
+
+export type EngineStatus =
+  | { kind: "starting" }
+  | { kind: "running" }
+  | { kind: "blocked"; reason: string }
+  | { kind: "failed"; error: string }
+  | { kind: "stopped" };
+
+export type DownloadState = "initializing" | "downloading" | "seeding" | "paused" | "error" | "blocked";
+
+// Mirrors sea_core::torrent::DownloadInfo.
+export interface DownloadInfo {
+  info_hash: string;
+  name: string;
+  state: DownloadState;
+  progress: number;
+  total_bytes: number;
+  done_bytes: number;
+  uploaded_bytes: number;
+  ratio: number;
+  down_speed: number;
+  up_speed: number;
+  eta_secs: number | null;
+  path: string;
+  error: string | null;
+}
+
+export interface NetInterface {
+  name: string;
+  addrs: string[];
+}
+
+export function formatSpeed(bps: number): string {
+  return bps > 0 ? `${formatSize(bps)}/s` : "";
+}
+
+export function formatEta(secs: number | null): string {
+  if (secs == null) return "";
+  if (secs < 60) return `${secs}s`;
+  if (secs < 3600) return `${Math.round(secs / 60)}m`;
+  return `${Math.floor(secs / 3600)}h ${Math.round((secs % 3600) / 60)}m`;
+}
+
+export function formatSize(bytes: number | null): string {
+  if (bytes == null) return "";
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let i = 0;
+  let n = bytes;
+  while (n >= 1024 && i < units.length - 1) {
+    n /= 1024;
+    i++;
+  }
+  return `${n.toFixed(i >= 3 ? 2 : 0)} ${units[i]}`;
+}
+
+export function formatAge(unix: number | null): string {
+  if (unix == null) return "";
+  const s = Date.now() / 1000 - unix;
+  if (s < 3600) return `${Math.max(1, Math.round(s / 60))}m`;
+  if (s < 86400) return `${Math.round(s / 3600)}h`;
+  if (s < 86400 * 60) return `${Math.round(s / 86400)}d`;
+  return new Date(unix * 1000).toISOString().slice(0, 10);
+}
+
+export function formatEpisodes(e: Episodes | null): string {
+  if (!e) return "";
+  return "single" in e ? `E${e.single}` : `E${e.range[0]}–${e.range[1]}`;
+}

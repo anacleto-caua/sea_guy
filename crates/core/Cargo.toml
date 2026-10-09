@@ -1,0 +1,27 @@
+[package]
+name = "sea_core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+regex.workspace = true
+sqlx.workspace = true
+directories.workspace = true
+reqwest.workspace = true
+rss.workspace = true
+chrono.workspace = true
+urlencoding.workspace = true
+futures.workspace = true
+librqbit.workspace = true
+if-addrs.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }

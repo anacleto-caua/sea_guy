@@ -1,0 +1,166 @@
+<script lang="ts">
+  import { api, type AppInfo, type NetInterface, type Settings } from "../lib/api";
+
+  let s = $state<Settings | null>(null);
+  let info = $state<AppInfo | null>(null);
+  let interfaces = $state<NetInterface[]>([]);
+  let status = $state("");
+  let error = $state("");
+
+  // Comma-separated editing for list fields.
+  let audio = $state("");
+  let subs = $state("");
+  let preferred = $state("");
+  let blocked = $state("");
+
+  async function load() {
+    try {
+      [s, info, interfaces] = await Promise.all([api.getSettings(), api.appInfo(), api.listInterfaces()]);
+      audio = s.audio_langs.join(", ");
+      subs = s.sub_langs.join(", ");
+      preferred = s.profile.preferred_groups.join(", ");
+      blocked = s.profile.blocked_groups.join(", ");
+    } catch (e) {
+      error = String(e);
+    }
+  }
+
+  const splitList = (v: string) => v.split(",").map((x) => x.trim()).filter(Boolean);
+  const splitLangs = (v: string) => splitList(v).map((x) => x.toLowerCase());
+
+  async function save() {
+    if (!s) return;
+    error = "";
+    s.audio_langs = splitLangs(audio);
+    s.sub_langs = splitLangs(subs);
+    s.profile.preferred_groups = splitList(preferred);
+    s.profile.blocked_groups = splitList(blocked);
+    s.bind_interface = s.bind_interface?.trim() || null;
+    s.tmdb_api_key = s.tmdb_api_key?.trim() || null;
+    try {
+      await api.saveSettings($state.snapshot(s));
+      status = "Saved";
+      setTimeout(() => (status = ""), 2000);
+    } catch (e) {
+      error = String(e);
+    }
+  }
+
+  load();
+</script>
+
+<h1>Settings</h1>
+
+{#if error}<p class="error">{error}</p>{/if}
+
+{#if s}
+  <form onsubmit={(e) => { e.preventDefault(); save(); }}>
+    <h2>Library</h2>
+    <label>
+      <span>Library folder</span>
+      <input bind:value={s.library_dir} />
+    </label>
+
+    <h2>Playback</h2>
+    <label>
+      <span>Audio languages <small class="muted">in order, e.g. jpn, eng</small></span>
+      <input bind:value={audio} />
+    </label>
+    <label>
+      <span>Subtitle languages <small class="muted">e.g. eng, por</small></span>
+      <input bind:value={subs} />
+    </label>
+
+    <h2>Release preferences</h2>
+    <div class="row">
+      <label>
+        <span>Preferred resolution</span>
+        <select bind:value={s.profile.resolution}>
+          <option value={2160}>2160p</option>
+          <option value={1080}>1080p</option>
+          <option value={720}>720p</option>
+          <option value={480}>480p</option>
+        </select>
+      </label>
+      <label>
+        <span>Minimum seeders</span>
+        <input type="number" min="0" bind:value={s.profile.min_seeders} />
+      </label>
+    </div>
+    <label class="check">
+      <input type="checkbox" bind:checked={s.profile.prefer_dual_audio} />
+      <span>Prefer dual-audio releases</span>
+    </label>
+    <label class="check">
+      <input type="checkbox" bind:checked={s.profile.prefer_hevc} />
+      <span>Prefer HEVC / x265 (smaller files)</span>
+    </label>
+    <label>
+      <span>Preferred groups <small class="muted">comma-separated, ranked first</small></span>
+      <input bind:value={preferred} placeholder="SubsPlease, Erai-raws" />
+    </label>
+    <label>
+      <span>Blocked groups <small class="muted">hidden from results</small></span>
+      <input bind:value={blocked} />
+    </label>
+
+    <h2>Network</h2>
+    <label>
+      <span>VPN kill switch <small class="muted">torrents only run while this adapter is up</small></span>
+      <select bind:value={s.bind_interface}>
+        <option value={null}>Off (any network)</option>
+        {#each interfaces as i}
+          <option value={i.name}>{i.name} ({i.addrs.join(", ")})</option>
+        {/each}
+        {#if s.bind_interface && !interfaces.some((i) => i.name === s!.bind_interface)}
+          <option value={s.bind_interface}>{s.bind_interface} (not connected)</option>
+        {/if}
+      </select>
+    </label>
+    <div class="row">
+      <label>
+        <span>Download limit (KiB/s, 0 = unlimited)</span>
+        <input type="number" min="0" bind:value={s.download_limit} />
+      </label>
+      <label>
+        <span>Upload limit (KiB/s, 0 = unlimited)</span>
+        <input type="number" min="0" bind:value={s.upload_limit} />
+      </label>
+    </div>
+    <label>
+      <span>Stop seeding at ratio <small class="muted">empty = seed while app is open</small></span>
+      <input type="number" min="0" step="0.1" bind:value={s.seed_ratio} />
+    </label>
+    <label class="check">
+      <input type="checkbox" bind:checked={s.keep_in_tray} />
+      <span>Keep running in tray while downloads are active (otherwise closing the window stops everything)</span>
+    </label>
+
+    <h2>Metadata</h2>
+    <label>
+      <span>TMDB API key <small class="muted">needed for movies</small></span>
+      <input bind:value={s.tmdb_api_key} type="password" />
+    </label>
+
+    <div class="actions">
+      <button class="primary" type="submit">Save</button>
+      <span class="muted">{status}</span>
+    </div>
+  </form>
+
+  {#if info}
+    <p class="muted foot">
+      v{info.version} · data: {info.data_dir}{info.portable ? " (portable)" : ""}
+    </p>
+  {/if}
+{/if}
+
+<style>
+  form { max-width: 640px; display: flex; flex-direction: column; gap: 12px; }
+  label { display: flex; flex-direction: column; gap: 5px; }
+  label.check { flex-direction: row; align-items: center; gap: 8px; }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .actions { display: flex; gap: 12px; align-items: center; margin-top: 12px; }
+  .error { color: var(--danger); }
+  .foot { margin-top: 32px; font-size: 12px; }
+</style>
