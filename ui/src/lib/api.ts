@@ -12,6 +12,76 @@ export interface Settings {
   keep_in_tray: boolean;
   tmdb_api_key: string | null;
   profile: Profile;
+  auto_import: boolean;
+}
+
+export type MetaSource = "anilist" | "tmdb";
+export type MediaKind = "anime" | "series" | "movie";
+
+export interface MediaSummary {
+  id: number;
+  kind: MediaKind;
+  title: string;
+  year: number | null;
+  cover_url: string | null;
+  format: string | null;
+  total_episodes: number | null;
+  available: number;
+  watched: number;
+  matched: boolean;
+}
+
+export interface EpisodeRow {
+  id: number;
+  season: number | null;
+  number: number;
+  file_path: string | null;
+  position_s: number;
+  watched: boolean;
+}
+
+export interface MediaDetail {
+  id: number;
+  kind: MediaKind;
+  title: string;
+  alt_titles: string[];
+  year: number | null;
+  format: string | null;
+  status: string | null;
+  total_episodes: number | null;
+  cover_url: string | null;
+  banner_url: string | null;
+  description: string | null;
+  path: string | null;
+  anilist_id: number | null;
+  tmdb_id: number | null;
+  manual_match: boolean;
+  audio_langs: string | null;
+  sub_langs: string | null;
+  episodes: EpisodeRow[];
+}
+
+export interface MediaMeta {
+  source: MetaSource;
+  id: number;
+  kind: MediaKind;
+  title: string;
+  alt_titles: string[];
+  year: number | null;
+  format: string | null;
+  status: string | null;
+  episodes: number | null;
+  cover_url: string | null;
+  banner_url: string | null;
+  description: string | null;
+}
+
+export interface ScanReport {
+  groups: number;
+  matched: number;
+  unmatched: number;
+  episodes: number;
+  errors: string[];
 }
 
 // Mirrors sea_core::scoring::Profile.
@@ -88,6 +158,14 @@ export const api = {
     invoke<void>("remove_download", { infoHash, deleteFiles }),
   listInterfaces: () => invoke<NetInterface[]>("list_interfaces"),
   openPath: (path: string) => invoke<void>("open_path", { path }),
+  scanLibrary: () => invoke<ScanReport>("scan_library"),
+  importNow: () => invoke<unknown[]>("import_now"),
+  libraryList: () => invoke<MediaSummary[]>("library_list"),
+  libraryGet: (id: number) => invoke<MediaDetail>("library_get", { id }),
+  metadataSearch: (source: MetaSource, kind: MediaKind, query: string) =>
+    invoke<MediaMeta[]>("metadata_search", { source, kind, query }),
+  setMatch: (mediaId: number, source: MetaSource, kind: MediaKind, id: number) =>
+    invoke<MediaDetail>("set_match", { mediaId, source, kind, id }),
 };
 
 export type EngineStatus =

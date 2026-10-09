@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use sea_core::indexers::SearchResponse;
+use sea_core::library::{ImportResult, MediaDetail, MediaSummary, ScanReport};
+use sea_core::metadata::{MediaKind, MediaMeta, MetaSource};
 use sea_core::torrent::{DownloadInfo, EngineStatus};
 use sea_core::{net, parser, paths::AppPaths, Core, Settings};
 use serde::Serialize;
@@ -79,6 +81,47 @@ async fn remove_download(core: State<'_, Core>, info_hash: String, delete_files:
 }
 
 #[tauri::command]
+async fn scan_library(core: State<'_, Core>) -> CmdResult<ScanReport> {
+    core.scan_library().await.map_err(err)
+}
+
+#[tauri::command]
+async fn import_now(core: State<'_, Core>) -> CmdResult<Vec<ImportResult>> {
+    core.import_now().await.map_err(err)
+}
+
+#[tauri::command]
+async fn library_list(core: State<'_, Core>) -> CmdResult<Vec<MediaSummary>> {
+    core.library().await.map_err(err)
+}
+
+#[tauri::command]
+async fn library_get(core: State<'_, Core>, id: i64) -> CmdResult<MediaDetail> {
+    core.media(id).await.map_err(err)
+}
+
+#[tauri::command]
+async fn metadata_search(
+    core: State<'_, Core>,
+    source: MetaSource,
+    kind: MediaKind,
+    query: String,
+) -> CmdResult<Vec<MediaMeta>> {
+    core.metadata_search(source, kind, &query).await.map_err(err)
+}
+
+#[tauri::command]
+async fn set_match(
+    core: State<'_, Core>,
+    media_id: i64,
+    source: MetaSource,
+    kind: MediaKind,
+    id: i64,
+) -> CmdResult<MediaDetail> {
+    core.set_match(media_id, source, kind, id).await.map_err(err)
+}
+
+#[tauri::command]
 fn list_interfaces() -> Vec<net::Interface> {
     net::list_interfaces()
 }
@@ -116,6 +159,12 @@ fn main() {
             remove_download,
             list_interfaces,
             open_path,
+            scan_library,
+            import_now,
+            library_list,
+            library_get,
+            metadata_search,
+            set_match,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build sea_guy");

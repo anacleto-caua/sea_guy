@@ -8,9 +8,7 @@ async fn settings_roundtrip_and_shutdown() {
     let core = Core::start(AppPaths::at(&dir)).await.unwrap();
     assert_eq!(core.settings().await.unwrap(), Settings::default());
 
-    let mut s = Settings::default();
-    s.audio_langs = vec!["eng".into()];
-    s.bind_interface = Some("wg0".into());
+    let s = Settings { audio_langs: vec!["eng".into()], bind_interface: Some("wg0".into()), ..Default::default() };
     core.save_settings(&s).await.unwrap();
     assert_eq!(core.settings().await.unwrap(), s);
 

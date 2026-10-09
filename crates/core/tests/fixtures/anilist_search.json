@@ -1,0 +1,47 @@
+{
+  "data": {
+    "Page": {
+      "media": [
+        {
+          "id": 1001,
+          "title": { "romaji": "Kaze no Machi", "english": "Town of Wind", "native": "風の町" },
+          "synonyms": ["KnM"],
+          "format": "TV",
+          "status": "FINISHED",
+          "episodes": 12,
+          "seasonYear": 2019,
+          "startDate": { "year": 2019 },
+          "coverImage": { "extraLarge": "https://img.example/1001.jpg", "large": null },
+          "bannerImage": null,
+          "description": "A synthetic test entry.<br><br>It has <i>HTML</i> &amp; entities."
+        },
+        {
+          "id": 1002,
+          "title": { "romaji": "Kaze no Machi 2nd Season", "english": null, "native": null },
+          "synonyms": [],
+          "format": "TV",
+          "status": "RELEASING",
+          "episodes": null,
+          "seasonYear": null,
+          "startDate": { "year": 2023 },
+          "coverImage": null,
+          "bannerImage": null,
+          "description": null
+        },
+        {
+          "id": 1003,
+          "title": { "romaji": "Kaze no Machi Movie", "english": null, "native": null },
+          "synonyms": [],
+          "format": "MOVIE",
+          "status": "FINISHED",
+          "episodes": 1,
+          "seasonYear": 2021,
+          "startDate": { "year": 2021 },
+          "coverImage": { "extraLarge": null, "large": "https://img.example/1003.jpg" },
+          "bannerImage": null,
+          "description": null
+        }
+      ]
+    }
+  }
+}

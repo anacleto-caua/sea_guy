@@ -28,6 +28,8 @@ pub struct Settings {
     pub tmdb_api_key: Option<String>,
     /// Release preferences used to rank search results and auto-grab.
     pub profile: Profile,
+    /// Link finished downloads into the library automatically.
+    pub auto_import: bool,
 }
 
 impl Default for Settings {
@@ -46,6 +48,7 @@ impl Default for Settings {
             keep_in_tray: false,
             tmdb_api_key: None,
             profile: Profile::default(),
+            auto_import: true,
         }
     }
 }

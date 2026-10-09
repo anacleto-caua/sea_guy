@@ -28,9 +28,45 @@ impl Http {
     /// GET `url` as text. Served from cache if younger than `ttl`; otherwise
     /// waits until `bucket` is allowed another request (`min_interval` apart).
     pub async fn get_cached(&self, bucket: &'static str, min_interval: Duration, url: &str, ttl: Duration) -> Result<String> {
+        self.fetch_cached(bucket, min_interval, url, ttl, |c| c.get(url)).await
+    }
+
+    /// GET with an `Authorization: Bearer` token (not part of the cache key).
+    pub async fn get_cached_with_bearer(
+        &self,
+        bucket: &'static str,
+        min_interval: Duration,
+        url: &str,
+        token: &str,
+        ttl: Duration,
+    ) -> Result<String> {
+        self.fetch_cached(bucket, min_interval, url, ttl, |c| c.get(url).bearer_auth(token)).await
+    }
+
+    /// POST a JSON body (e.g. GraphQL). Cached by URL + body.
+    pub async fn post_json_cached(
+        &self,
+        bucket: &'static str,
+        min_interval: Duration,
+        url: &str,
+        body: &serde_json::Value,
+        ttl: Duration,
+    ) -> Result<String> {
+        let key = format!("POST {url} {body}");
+        self.fetch_cached(bucket, min_interval, &key, ttl, |c| c.post(url).json(body)).await
+    }
+
+    async fn fetch_cached(
+        &self,
+        bucket: &'static str,
+        min_interval: Duration,
+        cache_key: &str,
+        ttl: Duration,
+        build: impl Fn(&reqwest::Client) -> reqwest::RequestBuilder,
+    ) -> Result<String> {
         let now = chrono::Utc::now().timestamp();
         let cached: Option<(String, i64)> = sqlx::query_as("SELECT body, fetched_at FROM http_cache WHERE url = ?")
-            .bind(url)
+            .bind(cache_key)
             .fetch_optional(&self.db)
             .await?;
         if let Some((body, at)) = cached {
@@ -49,7 +85,7 @@ impl Http {
 
         let fetch = async {
             tokio::time::sleep(wait).await;
-            let resp = self.client.get(url).send().await?;
+            let resp = build(&self.client).send().await?;
             let status = resp.status();
             if !status.is_success() {
                 bail!("{bucket}: HTTP {status}");
@@ -62,7 +98,7 @@ impl Http {
         };
 
         sqlx::query("INSERT OR REPLACE INTO http_cache (url, body, fetched_at) VALUES (?, ?, ?)")
-            .bind(url)
+            .bind(cache_key)
             .bind(&body)
             .bind(now)
             .execute(&self.db)

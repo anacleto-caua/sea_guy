@@ -61,6 +61,11 @@
       <input bind:value={s.library_dir} />
     </label>
 
+    <label class="check">
+      <input type="checkbox" bind:checked={s.auto_import} />
+      <span>Import finished downloads into Anime/ and Movies/ automatically (hardlinked; torrents keep seeding)</span>
+    </label>
+
     <h2>Playback</h2>
     <label>
       <span>Audio languages <small class="muted">in order, e.g. jpn, eng</small></span>
