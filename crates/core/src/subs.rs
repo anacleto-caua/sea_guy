@@ -40,6 +40,9 @@ pub struct SubQuery {
     pub moviehash: Option<String>,
     /// ISO 639-2 codes from Settings ("eng", "por").
     pub langs: Vec<String>,
+    /// IMDb id without "tt": the movie, or the series when `episode` is set.
+    /// Replaces the title text, which can differ (accents, translations).
+    pub imdb_id: Option<i64>,
 }
 
 /// ISO 639-2 (what mpv and our settings use) → OpenSubtitles language codes.
@@ -125,13 +128,21 @@ pub fn search_url(q: &SubQuery) -> String {
     if let Some(e) = q.episode {
         params.push(("episode_number", e.to_string()));
     }
+    if let Some(id) = q.imdb_id.filter(|_| q.episode.is_none()) {
+        params.push(("imdb_id", id.to_string()));
+    }
     if !langs.is_empty() {
         params.push(("languages", langs.join(",")));
     }
     if let Some(h) = &q.moviehash {
         params.push(("moviehash", h.to_lowercase()));
     }
-    params.push(("query", q.title.to_lowercase()));
+    if let Some(id) = q.imdb_id.filter(|_| q.episode.is_some()) {
+        params.push(("parent_imdb_id", id.to_string()));
+    }
+    if q.imdb_id.is_none() {
+        params.push(("query", q.title.to_lowercase()));
+    }
     if let Some(s) = q.season.filter(|_| q.episode.is_some()) {
         params.push(("season_number", s.to_string()));
     }
@@ -179,6 +190,23 @@ pub fn parse_search(text: &str) -> Result<Vec<SubtitleHit>> {
             .then(b.downloads.cmp(&a.downloads))
     });
     Ok(hits)
+}
+
+/// The subtitle to download without asking: never machine-translated, in
+/// a preferred language, and made for this exact file (hash match). When the
+/// title was identified by IMDb id (`precise`), a well-rated subtitle for it
+/// is accepted too. Exact matches first, then language order, non-SDH,
+/// trusted uploaders, popularity.
+pub fn pick_auto<'a>(hits: &'a [SubtitleHit], prefs: &[String], precise: bool) -> Option<&'a SubtitleHit> {
+    let rank = |h: &SubtitleHit| {
+        let lang = crate::probe::norm_lang(&h.language);
+        prefs.iter().position(|p| crate::probe::norm_lang(p) == lang)
+    };
+    hits.iter()
+        .filter(|h| !h.machine_translated && (h.hash_match || precise))
+        .filter_map(|h| rank(h).map(|r| (h, r)))
+        .min_by_key(|(h, r)| (!h.hash_match, *r, h.hearing_impaired, !h.trusted, std::cmp::Reverse(h.downloads)))
+        .map(|(h, _)| h)
 }
 
 /// Download one subtitle file's bytes. Uses the account's daily quota.

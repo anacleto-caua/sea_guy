@@ -340,6 +340,12 @@ async fn find_subtitles(core: State<'_, Core>, episode_id: i64) -> CmdResult<Vec
     core.find_subtitles(episode_id).await.map_err(err)
 }
 
+/// Fetch subtitles now for a show's files that have none in the preferred languages.
+#[tauri::command]
+async fn fetch_missing_subtitles(core: State<'_, Core>, media_id: i64) -> CmdResult<sea_core::subcheck::FetchReport> {
+    core.fetch_missing_subtitles(media_id).await.map_err(err)
+}
+
 #[tauri::command]
 async fn download_subtitle(core: State<'_, Core>, episode_id: i64, file_id: i64, language: String) -> CmdResult<String> {
     core.download_subtitle(episode_id, file_id, &language).await.map_err(err)
@@ -435,6 +441,7 @@ pub fn run() {
             test_torznab,
             find_subtitles,
             download_subtitle,
+            fetch_missing_subtitles,
             session_info,
             pause_all,
             resume_all,

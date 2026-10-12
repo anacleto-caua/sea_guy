@@ -312,7 +312,7 @@ impl SubTrack {
     }
 
     /// Signs & Songs / forced: only on-screen text and lyrics, no dialogue.
-    fn is_signs(&self) -> bool {
+    pub(crate) fn is_signs(&self) -> bool {
         let t = self.text();
         !FULL.is_match(&t) && (self.forced || SIGNS.is_match(&t))
     }
@@ -359,7 +359,7 @@ impl SubChoice {
 }
 
 /// mpv reports "en", "eng", "pt-BR"...; settings use ISO 639-2.
-fn lang_key(l: &str) -> String {
+pub(crate) fn lang_key(l: &str) -> String {
     let k = crate::subs::iso_lang(l);
     match k.as_str() {
         "fra" => "fre",

@@ -237,6 +237,13 @@
       <span>OpenSubtitles API key <small class="muted">free at opensubtitles.com/consumers · for the "Subs" button</small></span>
       <input bind:value={s.opensubtitles_api_key} type="password" />
     </label>
+    <label class="check">
+      <input type="checkbox" bind:checked={s.auto_subs} />
+      <span>
+        Download subtitles automatically for files that have none in your languages
+        <small class="muted">needs the key · only subtitles made for the exact file (or an IMDb-identified movie)</small>
+      </span>
+    </label>
 
     <div class="actions">
       <button class="primary" type="submit">Save</button>

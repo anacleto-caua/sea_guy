@@ -96,6 +96,21 @@
   }
   const playingHere = $derived(playing?.media_id === m?.id ? playing : null);
 
+  const missingSubs = $derived(m?.episodes.filter((e) => e.missing_subs) ?? []);
+  let fetchingSubs = $state(false);
+  let fetchReport = $state("");
+  async function fetchSubs() {
+    if (!m) return;
+    fetchingSubs = true;
+    fetchReport = "";
+    await run(async () => {
+      const r = await api.fetchMissingSubtitles(m!.id);
+      fetchReport = [r.fetched ? `downloaded ${r.fetched}` : "", ...r.failed].filter(Boolean).join(" · ") || "nothing to fetch";
+    });
+    fetchingSubs = false;
+    load(m.id);
+  }
+
   /** What the delete dialog is open for: the whole entry, or one episode. */
   let deleting = $state<{ episode: EpisodeRow | null } | null>(null);
   function deleted(plan: DeletePlan) {
@@ -184,6 +199,15 @@
         {/if}
       </div>
 
+      {#if missingSubs.length}
+        <div class="subs-warn">
+          ⚠ {missingSubs.length === 1 && m.kind === "movie" ? "No subtitles" : `${missingSubs.length} file${missingSubs.length > 1 ? "s" : ""} without subtitles`}
+          in your languages.
+          <button class="small" disabled={fetchingSubs} onclick={fetchSubs}>{fetchingSubs ? "Fetching…" : "Fetch subtitles"}</button>
+          {#if fetchReport}<span class="muted">{fetchReport}</span>{/if}
+        </div>
+      {/if}
+
       {#if m.followed}
         <div class="muted hint">
           New episodes download automatically while sea_guy is open ·
@@ -244,6 +268,12 @@
       <div class="file">
         {#if e.label}<span class="xlabel" title={e.file_path ?? ""}>{e.label}</span>{/if}
         <span class:muted={!!e.label} title={e.file_path ?? ""}>{e.file_path ? fileName(e.file_path) : "missing"}</span>
+        {#if e.missing_subs}
+          <span
+            class="nosubs"
+            title={e.subs_fetch && e.subs_fetch !== "ok" ? `Not downloaded automatically: ${e.subs_fetch}` : "No subtitles in your languages"}
+          >no subs</span>
+        {/if}
         {#if !e.watched && e.position_s > 5}
           <span class="resume muted">at {formatTime(e.position_s)}</span>
         {/if}
@@ -252,7 +282,7 @@
         {e.watched ? "✓ Watched" : "Mark watched"}
       </button>
       {#if e.file_path}
-        <button class="small" onclick={() => (subsFor = subsFor === e.id ? null : e.id)}>Subs</button>
+        <button class="small" class:warn-btn={e.missing_subs} onclick={() => (subsFor = subsFor === e.id ? null : e.id)}>Subs</button>
         <button class="small" onclick={() => api.openPath(folderOf(e.file_path!))}>Folder</button>
         <button class="small danger" title="Delete this episode's file" onclick={() => (deleting = { episode: e })}>Delete</button>
       {/if}
@@ -333,6 +363,9 @@
   h2 small { font-size: 12px; font-weight: 400; margin-left: 6px; }
   .small { padding: 3px 10px; font-size: 12px; }
   .danger { border-color: var(--danger); color: var(--danger); }
+  .subs-warn { margin-top: 12px; color: #e0b252; font-size: 13px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .nosubs { flex: 0 0 auto; font-size: 11px; font-weight: 600; color: #e0b252; border: 1px solid #e0b252; border-radius: 4px; padding: 0 5px; }
+  .warn-btn { border-color: #e0b252; color: #e0b252; }
 
   @media (max-width: 700px) {
     .banner { display: none; }

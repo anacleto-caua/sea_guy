@@ -36,7 +36,7 @@ npx tauri build                                # release exe + MSI/NSIS
 npx tauri android build --debug --apk --target aarch64
 ```
 
-Live tests worth knowing: `indexers live_search`, `public_indexers live_movie_search`, `library live_anilist_matches` / `live_scan` (needs `SEA_LIBRARY`), `torrent live_download` (Big Buck Bunny, CC-BY), `automation live_dry_run` (needs `SEA_FOLLOW`, searches only), `subs live_search` (needs `SEA_OPENSUBTITLES_KEY`), `watchlist live_cinemeta_matches`. `torrent live_download` also checks `content_path`. Player tests drive real mpv with `av://lavfi:testsrc` and skip if mpv is missing.
+Live tests worth knowing: `indexers live_search`, `public_indexers live_movie_search`, `library live_anilist_matches` / `live_scan` (needs `SEA_LIBRARY`), `torrent live_download` (Big Buck Bunny, CC-BY), `automation live_dry_run` (needs `SEA_FOLLOW`, searches only), `subs live_search` (needs `SEA_OPENSUBTITLES_KEY`), `watchlist live_cinemeta_matches`, `probe live_probe` (needs `SEA_PROBE_FILE`, read-only). `torrent live_download` also checks `content_path`. Player tests drive real mpv with `av://lavfi:testsrc` and skip if mpv is missing.
 
 Before committing: clippy clean, `npm run check` clean, `cargo test -p sea_core` green.
 
@@ -50,7 +50,7 @@ crates/core (sea_core)   no Tauri dependency; reusable on Android/CLI/tests
                 DownloadView = DownloadInfo + lifetime totals + import status
   settings.rs   Settings (JSON in `settings` table, #[serde(default)] so new fields are safe)
   db.rs + migrations/   SQLite via sqlx, embedded migrations (0001 init, 0002 library, 0003 automation,
-                0004 extras/imdb/watchlist/transfer totals)
+                0004 extras/imdb/watchlist/transfer totals, 0005 subtitle check)
   http.rs       shared reqwest client: per-bucket rate limit, SQLite response cache, cancellable
   parser/       release-name parser (regex heuristics)
   indexers/     nyaa (RSS), animetosho (JSON), public.rs (YTS, apibay, Knaben, BitSearch,
@@ -64,7 +64,11 @@ crates/core (sea_core)   no Tauri dependency; reusable on Android/CLI/tests
                 extras = episodes with season 0 + label (recaps, OVAs, single-file compilations)
   watchlist.rs  Watch later: saved_releases attached to a media row (media.watchlist = 1)
   automation.rs follow rules: release_matches, pick_grabs
-  player.rs     mpv child process + JSON IPC (named pipe / unix socket)
+  player.rs     mpv child process + JSON IPC (named pipe / unix socket); pick_subs chooses
+                dialogue over Signs & Songs and layers the latter as secondary-sid
+  probe.rs      MKV/MP4 track headers + sidecar names -> subtitle/audio languages (no ffprobe)
+  subcheck.rs   per-file subtitle check (episodes.subs, re-read when file_path changes),
+                missing verdict, strict auto-fetch (hash match or IMDb-identified only)
   subs.rs       OpenSubtitles v1, moviehash, language mapping
 crates/app      Tauri shell: lib.rs = commands + run(); main.rs = desktop launcher
   gen/android   generated Android project, committed; custom Kotlin in

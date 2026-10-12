@@ -40,6 +40,9 @@ pub struct Settings {
     pub follow_interval_min: u32,
     /// opensubtitles.com consumer API key, for downloading subtitles.
     pub opensubtitles_api_key: Option<String>,
+    /// Download subtitles for files that have none in the preferred
+    /// languages (needs the API key; only exact or IMDb-identified matches).
+    pub auto_subs: bool,
     /// Release preferences for movie searches (TV/anime use `profile`).
     pub movie_profile: Profile,
     /// Extra Torznab indexers (Jackett, Prowlarr, ...).
@@ -78,6 +81,7 @@ impl Default for Settings {
             mpv_path: None,
             follow_interval_min: 30,
             opensubtitles_api_key: None,
+            auto_subs: true,
             movie_profile: Profile::movies(),
             torznab: Vec::new(),
             disabled_indexers: Vec::new(),

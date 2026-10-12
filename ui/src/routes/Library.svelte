@@ -184,7 +184,16 @@
             {:else}
               <div class="placeholder">{m.matched ? m.title.slice(0, 1) : "?"}</div>
             {/if}
-            {#if !m.matched}<span class="badge warn-badge">unmatched</span>{/if}
+            {#if !m.matched || m.missing_subs > 0}
+              <div class="badges-left">
+                {#if !m.matched}<span class="badge warn-badge">unmatched</span>{/if}
+                {#if m.missing_subs > 0}
+                  <span class="badge warn-badge" title="{m.missing_subs} file{m.missing_subs > 1 ? 's' : ''} without subtitles in your languages">
+                    no subs{m.kind !== "movie" && m.missing_subs > 1 ? ` (${m.missing_subs})` : ""}
+                  </span>
+                {/if}
+              </div>
+            {/if}
             {#if m.followed}<span class="badge follow-badge" title="Following">★</span>
             {:else if m.watchlist}<span class="badge follow-badge" title="Watch later">☆</span>{/if}
             {#if m.kind !== "movie" && (m.available > 0 || m.extras > 0)}
@@ -294,7 +303,9 @@
   }
   /* Bottom-left: the play button owns the bottom-right corner. */
   .count { left: 6px; bottom: 6px; }
-  .warn-badge { left: 6px; top: 6px; color: #e0b252; }
+  .badges-left { position: absolute; left: 6px; top: 6px; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+  .badges-left .badge { position: static; }
+  .warn-badge { color: #e0b252; }
   .follow-badge { right: 6px; top: 6px; color: #e0b252; }
   .head-actions { display: flex; gap: 8px; }
   .title { font-weight: 600; font-size: 15px; margin-top: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

@@ -17,6 +17,7 @@ export interface Settings {
   mpv_path: string | null;
   follow_interval_min: number;
   opensubtitles_api_key: string | null;
+  auto_subs: boolean;
   movie_profile: Profile;
   torznab: TorznabIndexer[];
   disabled_indexers: IndexerId[];
@@ -41,6 +42,8 @@ export interface MediaSummary {
   followed: boolean;
   watchlist: boolean;
   saved_releases: number;
+  /** Files without subtitles in the preferred languages. */
+  missing_subs: number;
 }
 
 export interface EpisodeRow {
@@ -51,6 +54,12 @@ export interface EpisodeRow {
   position_s: number;
   watched: boolean;
   label: string | null;
+  /** Subtitle languages found ("eng,eng:signs"); null until checked. */
+  subs: string | null;
+  audio: string | null;
+  /** Automatic subtitle download: "ok", or why it didn't happen. */
+  subs_fetch: string | null;
+  missing_subs: boolean;
 }
 
 export interface SavedRelease {
@@ -255,7 +264,13 @@ export const api = {
   findSubtitles: (episodeId: number) => invoke<SubtitleHit[]>("find_subtitles", { episodeId }),
   downloadSubtitle: (episodeId: number, fileId: number, language: string) =>
     invoke<string>("download_subtitle", { episodeId, fileId, language }),
+  fetchMissingSubtitles: (mediaId: number) => invoke<FetchReport>("fetch_missing_subtitles", { mediaId }),
 };
+
+export interface FetchReport {
+  fetched: number;
+  failed: string[];
+}
 
 export interface SubtitleHit {
   file_id: number;

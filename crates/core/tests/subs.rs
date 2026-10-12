@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use sea_core::subs::{iso_lang, moviehash, os_langs, parse_search, search_url, sub_path, SubQuery};
+use sea_core::subs::{iso_lang, moviehash, os_langs, parse_search, pick_auto, search_url, sub_path, SubQuery, SubtitleHit};
 
 fn tmp(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("sea_subs_{tag}_{}", std::process::id()));
@@ -40,6 +40,7 @@ fn builds_sorted_lowercase_query() {
         episode: Some(3),
         moviehash: Some("00AB".into()),
         langs: vec!["por".into(), "eng".into()],
+        imdb_id: None,
     };
     let url = search_url(&q);
     let qs = url.split_once('?').unwrap().1;
@@ -51,6 +52,49 @@ fn builds_sorted_lowercase_query() {
     // Movies: no season/episode, type=all.
     let q = SubQuery { title: "A Film".into(), langs: vec!["eng".into()], ..Default::default() };
     assert!(search_url(&q).ends_with("languages=en&query=a%20film&type=all"));
+}
+
+#[test]
+fn imdb_ids_replace_the_title() {
+    let q = SubQuery { title: "Malèna".into(), langs: vec!["eng".into()], imdb_id: Some(213847), ..Default::default() };
+    assert!(search_url(&q).ends_with("imdb_id=213847&languages=en&type=all"));
+    let q = SubQuery { title: "A Show".into(), season: Some(2), episode: Some(5), imdb_id: Some(42), ..Default::default() };
+    assert!(search_url(&q).ends_with("episode_number=5&parent_imdb_id=42&season_number=2&type=episode"));
+}
+
+fn hit(file_id: i64, language: &str, downloads: u64) -> SubtitleHit {
+    SubtitleHit {
+        file_id,
+        language: language.into(),
+        release: String::new(),
+        file_name: None,
+        downloads,
+        hearing_impaired: false,
+        machine_translated: false,
+        trusted: false,
+        hash_match: false,
+    }
+}
+
+#[test]
+fn automatic_picks_are_strict() {
+    let prefs = vec!["eng".to_string(), "por".to_string()];
+    let popular = hit(1, "en", 9000);
+    let exact_pt = SubtitleHit { hash_match: true, ..hit(2, "pt-BR", 10) };
+    let machine = SubtitleHit { hash_match: true, machine_translated: true, ..hit(3, "en", 50) };
+    let hits = [popular.clone(), exact_pt.clone(), machine];
+
+    // Without an IMDb id only exact-file matches are taken, never machine ones.
+    assert_eq!(pick_auto(&hits, &prefs, false).map(|h| h.file_id), Some(2));
+    assert_eq!(pick_auto(std::slice::from_ref(&popular), &prefs, false), None);
+    // An exact match beats language order and popularity even when precise.
+    assert_eq!(pick_auto(&hits, &prefs, true).map(|h| h.file_id), Some(2));
+    // Precise title, no exact match: preferred language, then non-SDH, then popularity.
+    let sdh = SubtitleHit { hearing_impaired: true, ..hit(4, "en", 99999) };
+    let pt = hit(5, "pt-PT", 99999);
+    assert_eq!(pick_auto(&[pt, sdh, popular], &prefs, true).map(|h| h.file_id), Some(1));
+    // Other languages never.
+    assert_eq!(pick_auto(&[hit(6, "es", 5)], &prefs, true), None);
 }
 
 #[test]

@@ -11,8 +11,10 @@ pub mod net;
 pub mod parser;
 pub mod paths;
 pub mod player;
+pub mod probe;
 pub mod scoring;
 pub mod settings;
+pub mod subcheck;
 pub mod subs;
 pub mod torrent;
 pub mod watchlist;
@@ -137,6 +139,19 @@ impl Core {
                         tracing::warn!("library rescan failed: {e:#}");
                     }
                 }
+                // New or changed files: read their subtitle tracks, then fetch
+                // what's missing. A few per tick; failures aren't retried.
+                if let Err(e) = subcheck::check(&db, None).await {
+                    tracing::warn!("subtitle check failed: {e:#}");
+                }
+                let has_key = s.opensubtitles_api_key.as_deref().is_some_and(|k| !k.trim().is_empty());
+                if s.auto_subs && has_key {
+                    match subcheck::fetch_missing(&db, &http, &s, None, false, 3).await {
+                        Ok(r) if !r.failed.is_empty() => tracing::info!("subtitles not fetched: {:?}", r.failed),
+                        Ok(_) => {}
+                        Err(e) => tracing::warn!("subtitle fetch failed: {e:#}"),
+                    }
+                }
             }
         });
     }
@@ -202,7 +217,10 @@ impl Core {
         let s = self.settings().await?;
         let _guard = self.library_lock.lock().await;
         let matcher = OnlineMatcher { http: &self.http, tmdb_key: s.tmdb_api_key.clone() };
-        library::scan(&self.db, &s.library_dir, &matcher).await
+        let report = library::scan(&self.db, &s.library_dir, &matcher).await?;
+        // Also re-read every file's subtitle tracks (the importer does it).
+        subcheck::recheck_all(&self.db).await?;
+        Ok(report)
     }
 
     /// Torrents with their lifetime totals and import status.
@@ -259,11 +277,29 @@ impl Core {
     }
 
     pub async fn library(&self) -> Result<Vec<MediaSummary>> {
-        library::list(&self.db).await
+        let mut list = library::list(&self.db).await?;
+        let missing = subcheck::missing_counts(&self.db, &self.settings().await?).await?;
+        for m in &mut list {
+            m.missing_subs = missing.get(&m.id).copied().unwrap_or(0);
+        }
+        Ok(list)
     }
 
     pub async fn media(&self, id: i64) -> Result<MediaDetail> {
-        library::get(&self.db, id).await
+        let mut m = library::get(&self.db, id).await?;
+        let prefs = subcheck::pref_langs(m.sub_langs.as_deref(), &self.settings().await?.sub_langs);
+        for e in &mut m.episodes {
+            e.missing_subs = e.file_path.is_some()
+                && e.subs.as_deref().is_some_and(|s| probe::subs_missing(s, e.audio.as_deref().unwrap_or(""), &prefs));
+        }
+        Ok(m)
+    }
+
+    /// Download subtitles now for a library entry's files that lack them,
+    /// including ones an automatic attempt gave up on.
+    pub async fn fetch_missing_subtitles(&self, media_id: i64) -> Result<subcheck::FetchReport> {
+        subcheck::check(&self.db, None).await?;
+        subcheck::fetch_missing(&self.db, &self.http, &self.settings().await?, Some(media_id), true, usize::MAX).await
     }
 
     /// Search metadata for the "fix match" dialog.
@@ -435,6 +471,8 @@ impl Core {
             episode: if movie { None } else { u32::try_from(number).ok() },
             moviehash: file.as_deref().and_then(|f| subs::moviehash(std::path::Path::new(f)).ok()),
             langs,
+            // By title: the manual search should show everything close.
+            imdb_id: None,
         };
         subs::search(&self.http, &key, &q).await
     }
@@ -454,6 +492,8 @@ impl Core {
         let bytes = subs::download(&self.http, &key, file_id).await?;
         let dst = subs::sub_path(&video, language, "srt");
         std::fs::write(&dst, bytes)?;
+        sqlx::query("UPDATE episodes SET subs_for = NULL WHERE id = ?").bind(episode_id).execute(&self.db).await?;
+        subcheck::check(&self.db, Some(episode_id)).await?;
         Ok(dst.display().to_string())
     }
 

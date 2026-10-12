@@ -581,6 +581,9 @@ pub struct MediaSummary {
     /// Saved from Search for later.
     pub watchlist: bool,
     pub saved_releases: i64,
+    /// Files without subtitles in the preferred languages (set by Core).
+    #[sqlx(default)]
+    pub missing_subs: i64,
 }
 
 pub async fn list(db: &SqlitePool) -> Result<Vec<MediaSummary>> {
@@ -610,6 +613,14 @@ pub struct EpisodeRow {
     pub watched: bool,
     /// Extras (season 0): what the file is, e.g. "Bonus - Recap 8.5".
     pub label: Option<String>,
+    /// Subtitle languages found ("eng,eng:signs"); None until checked.
+    pub subs: Option<String>,
+    pub audio: Option<String>,
+    /// Automatic subtitle download: "ok", or why it didn't happen.
+    pub subs_fetch: Option<String>,
+    /// No subtitles in the preferred languages (set by Core).
+    #[sqlx(default)]
+    pub missing_subs: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -676,8 +687,9 @@ pub async fn get(db: &SqlitePool, id: i64) -> Result<MediaDetail> {
     .await?
     .context("no such media")?;
     let episodes = sqlx::query_as(
-        "SELECT id, season, number, file_path, position_s, watched, label FROM episodes
-         WHERE media_id = ? ORDER BY season = 0, season, number",
+        "SELECT id, season, number, file_path, position_s, watched, label,
+                CASE WHEN subs_for IS file_path THEN subs END AS subs, audio, subs_fetch
+         FROM episodes WHERE media_id = ? ORDER BY season = 0, season, number",
     )
     .bind(id)
     .fetch_all(db)
