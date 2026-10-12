@@ -5,6 +5,7 @@ export interface Settings {
   library_dir: string;
   audio_langs: string[];
   sub_langs: string[];
+  signs_overlay: boolean;
   bind_interface: string | null;
   download_limit: number;
   upload_limit: number;
@@ -281,6 +282,8 @@ export interface NowPlaying {
   duration_s: number | null;
   episode_id: number | null;
   media_id: number | null;
+  /** Subtitle tracks the app picked, e.g. "eng · Full + eng · Signs & Songs". */
+  subtitles: string | null;
 }
 
 export function formatTime(s: number): string {

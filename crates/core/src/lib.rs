@@ -340,6 +340,7 @@ impl Core {
             start_s: if watched { 0.0 } else { pos },
             audio_langs: langs(audio, &s.audio_langs),
             sub_langs: langs(subs, &s.sub_langs),
+            signs_overlay: s.signs_overlay,
             extra_args,
         };
         Ok((req, media_id))

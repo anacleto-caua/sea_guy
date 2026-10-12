@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use sea_core::paths::AppPaths;
-use sea_core::player::{find_mpv, mpv_args, PlayRequest, Player, PlayerEvent};
+use sea_core::player::{find_mpv, mpv_args, pick_subs, PlayRequest, Player, PlayerEvent, SubChoice, SubTrack};
 use sea_core::Core;
 use tokio_util::sync::CancellationToken;
 
@@ -52,6 +52,7 @@ fn builds_mpv_arguments() {
         audio_langs: vec!["jpn".into(), "eng".into()],
         sub_langs: vec!["por".into(), "eng".into()],
         extra_args: vec![],
+        ..Default::default()
     };
     let a = mpv_args(&req, "PIPE");
     assert!(a.contains(&"--alang=jpn,eng".to_string()));
@@ -172,4 +173,106 @@ async fn core_play_marks_episode_watched() {
 
     core.shutdown().await;
     let _ = std::fs::remove_dir_all(&root);
+}
+
+fn sub(id: i64, lang: Option<&str>, title: Option<&str>) -> SubTrack {
+    SubTrack { id, kind: "sub".into(), lang: lang.map(Into::into), title: title.map(Into::into), ..Default::default() }
+}
+
+fn langs(l: &[&str]) -> Vec<String> {
+    l.iter().map(|s| s.to_string()).collect()
+}
+
+#[test]
+fn picks_dialogue_over_signs_and_layers_them() {
+    // Dual-audio BD layout: Signs & Songs listed (and flagged default) first.
+    let mut signs = sub(1, Some("eng"), Some("Signs & Songs"));
+    signs.default = true;
+    let tracks = vec![
+        SubTrack { id: 1, kind: "audio".into(), lang: Some("jpn".into()), ..Default::default() },
+        signs,
+        sub(2, Some("eng"), Some("Full Subtitles")),
+        sub(3, Some("por"), Some("Legendas")),
+    ];
+    let c = pick_subs(&tracks, &langs(&["eng", "por"]), true).unwrap();
+    assert_eq!(c, SubChoice { main: Some(2), secondary: Some(1) });
+    assert_eq!(pick_subs(&tracks, &langs(&["eng", "por"]), false).unwrap().secondary, None);
+    // Titles tagged with their groups, dialogue track named "Dialogue".
+    let mut signs = sub(1, Some("en"), Some("Signs & Songs@GroupA"));
+    signs.default = true;
+    let grouped = [signs, sub(2, Some("en"), Some("Dialogue@GroupB"))];
+    assert_eq!(pick_subs(&grouped, &langs(&["eng"]), true).unwrap(), SubChoice { main: Some(2), secondary: Some(1) });
+    // Language order decides between dialogue tracks.
+    assert_eq!(pick_subs(&tracks, &langs(&["por", "eng"]), true).unwrap().main, Some(3));
+}
+
+#[test]
+fn subtitle_track_edge_cases() {
+    let pick = |t: &[SubTrack], l: &[&str]| pick_subs(t, &langs(l), true);
+
+    // Only signs exist: still better than nothing.
+    let t = [sub(1, Some("eng"), Some("Signs/Songs"))];
+    assert_eq!(pick(&t, &["eng"]).unwrap(), SubChoice { main: Some(1), secondary: None });
+
+    // A forced flag without a title counts as signs; SDH loses to plain.
+    let mut forced = sub(1, Some("en"), None);
+    forced.forced = true;
+    let t = [forced, sub(2, Some("en"), Some("English SDH")), sub(3, Some("en-US"), Some("English"))];
+    assert_eq!(pick(&t, &["eng"]).unwrap(), SubChoice { main: Some(3), secondary: Some(1) });
+
+    // "Full (incl. Signs)" already carries the signs: no second copy.
+    let t = [sub(1, Some("eng"), Some("Full Subtitles (incl. Signs)")), sub(2, Some("eng"), Some("Signs & Songs"))];
+    assert_eq!(pick(&t, &["eng"]).unwrap(), SubChoice { main: Some(1), secondary: None });
+
+    // pt-BR tags match "por"; tracks only in other languages leave mpv alone.
+    let t = [sub(1, Some("pt-BR"), None), sub(2, Some("spa"), None)];
+    assert_eq!(pick(&t, &["eng", "por"]).unwrap().main, Some(1));
+    assert_eq!(pick(&[sub(1, Some("spa"), None)], &["eng"]), None);
+    assert_eq!(pick(&t, &[]), None);
+
+    // Untagged dialogue beats tagged signs; external file names are read too.
+    let ext = SubTrack {
+        external_filename: Some("/x/Show - 01.signs.eng.ass".into()),
+        ..sub(1, Some("eng"), None)
+    };
+    let t = [ext, sub(2, None, None)];
+    assert_eq!(pick(&t, &["eng"]).unwrap(), SubChoice { main: Some(2), secondary: Some(1) });
+}
+
+#[tokio::test]
+async fn mpv_starts_on_dialogue_with_signs_on_top() {
+    let Some(mpv) = mpv() else { return };
+    let dir = tmp("subs");
+    let clip = dir.join("Show - 01.mkv");
+    encode_clip(&mpv, &clip, 30);
+    let srt = "1\n00:00:00,000 --> 00:00:30,000\nhello\n";
+    // The signs file sorts first, so plain --slang would start on it.
+    std::fs::write(dir.join("Show - 01.eng.signs.srt"), srt).unwrap();
+    std::fs::write(dir.join("Show - 01.eng.srt"), srt).unwrap();
+
+    let player = Player::new(dir.join("ipc"), CancellationToken::new());
+    let req = PlayRequest {
+        target: clip.to_string_lossy().into_owned(),
+        title: "subs".into(),
+        sub_langs: langs(&["eng"]),
+        signs_overlay: true,
+        extra_args: headless(),
+        ..Default::default()
+    };
+    let _rx = player.play(&mpv, req, None, None).await.unwrap();
+    let mut picked = None;
+    for _ in 0..40 {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        picked = player.now_playing().await.and_then(|n| n.subtitles);
+        if picked.is_some() {
+            break;
+        }
+    }
+    player.stop().await;
+    let picked = picked.expect("no subtitle choice reported");
+    let (main, secondary) = picked.split_once(" + ").unwrap_or_else(|| panic!("no secondary: {picked}"));
+    // mpv titles external tracks by what follows the video's name ("eng.srt").
+    assert!(main.ends_with("eng.srt") && !main.contains("signs"), "{picked}");
+    assert!(secondary.contains("signs"), "{picked}");
+    let _ = std::fs::remove_dir_all(&dir);
 }

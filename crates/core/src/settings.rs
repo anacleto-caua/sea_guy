@@ -16,6 +16,9 @@ pub struct Settings {
     /// Preferred audio languages, in order (ISO 639-2, as mpv expects).
     pub audio_langs: Vec<String>,
     pub sub_langs: Vec<String>,
+    /// When a release splits dialogue and "Signs & Songs" into two tracks,
+    /// show the signs on top of the dialogue (mpv's secondary subtitle).
+    pub signs_overlay: bool,
     /// Network interface torrents must use (e.g. the VPN adapter). If set and
     /// the interface is missing, torrents refuse to start.
     pub bind_interface: Option<String>,
@@ -63,6 +66,7 @@ impl Default for Settings {
             library_dir,
             audio_langs: vec!["jpn".into(), "eng".into()],
             sub_langs: vec!["eng".into()],
+            signs_overlay: true,
             bind_interface: None,
             download_limit: 0,
             upload_limit: 0,

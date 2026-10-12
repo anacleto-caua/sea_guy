@@ -144,6 +144,7 @@
         {#if playingHere}
           <div class="now">
             ▶ {playingHere.title} · {formatTime(playingHere.position_s)}{playingHere.duration_s ? ` / ${formatTime(playingHere.duration_s)}` : ""}
+            {#if playingHere.subtitles}<span class="muted subs-now">· subs: {playingHere.subtitles}</span>{/if}
           </div>
           <button onclick={() => run(api.stopPlayback)}>Close player</button>
         {:else if next}
@@ -301,6 +302,7 @@
   .desc { white-space: pre-line; line-height: 1.5; max-width: 760px; color: #c9ced6; max-height: 9.5em; overflow: auto; }
   .actions { display: flex; gap: 8px; margin-top: 12px; align-items: center; flex-wrap: wrap; }
   .now { color: var(--ok); font-weight: 600; margin-right: 4px; }
+  .subs-now { font-weight: 400; font-size: 13px; }
   .following { border-color: #e0b252; color: #e0b252; }
   .langs { display: flex; gap: 10px; align-items: flex-end; margin-top: 12px; flex-wrap: wrap; }
   .langs label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }

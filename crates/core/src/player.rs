@@ -2,17 +2,20 @@
 //!
 //! mpv is started as a child of sea_guy (killed when the app exits, like
 //! everything else), told the preferred audio/subtitle languages, and
-//! watched for position so we can resume and mark episodes watched.
+//! watched for position so we can resume and mark episodes watched. Once a
+//! file loads, we pick its subtitle tracks ourselves ([`pick_subs`]): mpv's
+//! `--slang` alone happily starts on a "Signs & Songs" track.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
-use serde::Serialize;
-use serde_json::Value;
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::{mpsc, Mutex};
@@ -30,6 +33,8 @@ pub struct PlayRequest {
     pub start_s: f64,
     pub audio_langs: Vec<String>,
     pub sub_langs: Vec<String>,
+    /// Show a separate "Signs & Songs" track over the dialogue one.
+    pub signs_overlay: bool,
     /// Passed through verbatim (tests use `--vo=null`).
     pub extra_args: Vec<String>,
 }
@@ -47,6 +52,8 @@ pub struct NowPlaying {
     pub duration_s: Option<f64>,
     pub episode_id: Option<i64>,
     pub media_id: Option<i64>,
+    /// The subtitle tracks we picked, e.g. "eng · Full Subtitles + eng · Signs & Songs".
+    pub subtitles: Option<String>,
 }
 
 struct Running {
@@ -103,9 +110,11 @@ impl Player {
             duration_s: None,
             episode_id,
             media_id,
+            subtitles: None,
         }));
         let (tx, rx) = mpsc::channel(16);
-        tokio::spawn(watch(child, ipc, stop.clone(), status.clone(), tx, req.start_s));
+        let prefs = SubPrefs { langs: req.sub_langs.clone(), signs_overlay: req.signs_overlay };
+        tokio::spawn(watch(child, ipc, stop.clone(), status.clone(), tx, req.start_s, prefs));
         *self.current.lock().await = Some(Running { stop, status });
         Ok(rx)
     }
@@ -179,6 +188,7 @@ async fn watch(
     status: Arc<std::sync::Mutex<NowPlaying>>,
     tx: mpsc::Sender<PlayerEvent>,
     start_s: f64,
+    prefs: SubPrefs,
 ) {
     let (mut pos, mut dur, mut eof) = (start_s, None::<f64>, false);
 
@@ -188,6 +198,9 @@ async fn watch(
             let init = concat!(
                 r#"{"command":["observe_property",1,"time-pos"]}"#, "\n",
                 r#"{"command":["observe_property",2,"duration"]}"#, "\n",
+                // A local file can finish loading before we connect, so its
+                // file-loaded event is gone: ask now as well.
+                r#"{"command":["get_property","track-list"],"request_id":7}"#, "\n",
             );
             let _ = w.write_all(init.as_bytes()).await;
             let mut lines = BufReader::new(r).lines();
@@ -201,6 +214,14 @@ async fn watch(
                     line = lines.next_line() => {
                         let Ok(Some(line)) = line else { break };
                         let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+                        if v["request_id"].as_i64() == Some(TRACK_LIST_REQUEST) {
+                            let tracks: Vec<SubTrack> = serde_json::from_value(v["data"].clone()).unwrap_or_default();
+                            if let Some(c) = pick_subs(&tracks, &prefs.langs, prefs.signs_overlay) {
+                                let _ = w.write_all(c.commands().as_bytes()).await;
+                                status.lock().unwrap().subtitles = Some(c.describe(&tracks));
+                            }
+                            continue;
+                        }
                         match (v["event"].as_str(), v["name"].as_str()) {
                             (Some("property-change"), Some("time-pos")) => {
                                 if let Some(p) = v["data"].as_f64() { pos = p; }
@@ -209,6 +230,11 @@ async fn watch(
                                 if let Some(d) = v["data"].as_f64() { dur = Some(d); }
                             }
                             (Some("end-file"), _) => eof |= v["reason"].as_str() == Some("eof"),
+                            (Some("file-loaded"), _) => {
+                                let ask = json!({ "command": ["get_property", "track-list"], "request_id": TRACK_LIST_REQUEST });
+                                let _ = w.write_all(format!("{ask}\n").as_bytes()).await;
+                                continue;
+                            }
                             _ => continue,
                         }
                         {
@@ -237,6 +263,145 @@ async fn watch(
 
     let watched = eof || dur.is_some_and(|d| d > 0.0 && pos / d >= WATCHED_AT);
     let _ = tx.send(PlayerEvent::Ended { position_s: pos, duration_s: dur, watched }).await;
+}
+
+/// Also spelled out in `watch`'s init commands.
+const TRACK_LIST_REQUEST: i64 = 7;
+
+struct SubPrefs {
+    langs: Vec<String>,
+    signs_overlay: bool,
+}
+
+/// A track from mpv's `track-list` property (only the fields we use).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct SubTrack {
+    pub id: i64,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub lang: Option<String>,
+    pub title: Option<String>,
+    pub forced: bool,
+    pub default: bool,
+    #[serde(rename = "hearing-impaired")]
+    pub hearing_impaired: bool,
+    #[serde(rename = "external-filename")]
+    pub external_filename: Option<String>,
+}
+
+macro_rules! re {
+    ($name:ident, $pat:expr) => {
+        static $name: LazyLock<Regex> = LazyLock::new(|| Regex::new($pat).unwrap());
+    };
+}
+re!(FULL, r"(?i)\bfull\b|\bdialog(ue)?s?\b");
+re!(SIGNS, r"(?i)\bsigns?\b|\bsongs?\b|\bforced\b|\bs ?& ?s\b");
+re!(SDH, r"(?i)\bsdh\b|\bcc\b|hearing.impaired");
+re!(INCL_SIGNS, r"(?i)(\bincl\w*\.?|\+|\bwith\b|w/)\s*signs");
+
+impl SubTrack {
+    fn file_name(&self) -> Option<String> {
+        let f = self.external_filename.as_deref()?;
+        Some(Path::new(f).file_name()?.to_string_lossy().into_owned())
+    }
+
+    /// Title plus an external file's name: where "Signs", "SDH" show up.
+    fn text(&self) -> String {
+        format!("{} {}", self.title.as_deref().unwrap_or(""), self.file_name().unwrap_or_default())
+    }
+
+    /// Signs & Songs / forced: only on-screen text and lyrics, no dialogue.
+    fn is_signs(&self) -> bool {
+        let t = self.text();
+        !FULL.is_match(&t) && (self.forced || SIGNS.is_match(&t))
+    }
+
+    fn is_sdh(&self) -> bool {
+        self.hearing_impaired || SDH.is_match(&self.text())
+    }
+
+    fn describe(&self) -> String {
+        [self.lang.clone(), self.title.clone().or_else(|| self.file_name())]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
+}
+
+/// Which subtitle tracks to show: `main` for dialogue, `secondary` for a
+/// separate Signs & Songs track drawn on top.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct SubChoice {
+    pub main: Option<i64>,
+    pub secondary: Option<i64>,
+}
+
+impl SubChoice {
+    fn commands(&self) -> String {
+        let id = |t: Option<i64>| t.map_or(json!("no"), |i| json!(i));
+        let mut out = format!("{}\n", json!({ "command": ["set_property", "sid", id(self.main)] }));
+        if self.secondary.is_some() {
+            // Keep the signs' own styling and placement (mpv strips it by default).
+            out += &format!("{}\n", json!({ "command": ["set_property", "secondary-sub-ass-override", "no"] }));
+            out += &format!("{}\n", json!({ "command": ["set_property", "secondary-sid", id(self.secondary)] }));
+        }
+        out
+    }
+
+    fn describe(&self, tracks: &[SubTrack]) -> String {
+        let name = |id: Option<i64>| {
+            id.and_then(|i| tracks.iter().find(|t| t.id == i && t.kind == "sub")).map(SubTrack::describe)
+        };
+        [name(self.main), name(self.secondary)].into_iter().flatten().collect::<Vec<_>>().join(" + ")
+    }
+}
+
+/// mpv reports "en", "eng", "pt-BR"...; settings use ISO 639-2.
+fn lang_key(l: &str) -> String {
+    let k = crate::subs::iso_lang(l);
+    match k.as_str() {
+        "fra" => "fre",
+        "deu" => "ger",
+        "zho" => "chi",
+        "nld" => "dut",
+        "pob" => "por",
+        other => other,
+    }
+    .to_string()
+}
+
+/// Pick subtitle tracks for the preferred languages (in order). Dialogue
+/// beats Signs & Songs in any language, then the language order decides,
+/// then non-SDH, then the release's default flag. Untagged tracks rank after
+/// the listed languages. None = nothing to decide (no languages set, or no
+/// track in them): mpv's own choice stands.
+pub fn pick_subs(tracks: &[SubTrack], langs: &[String], signs_overlay: bool) -> Option<SubChoice> {
+    if langs.is_empty() {
+        return None;
+    }
+    let prefs: Vec<String> = langs.iter().map(|l| lang_key(l)).collect();
+    let rank = |t: &SubTrack| match t.lang.as_deref().filter(|l| !l.is_empty() && *l != "und") {
+        None => Some(prefs.len()),
+        Some(l) => prefs.iter().position(|p| *p == lang_key(l)),
+    };
+    let subs: Vec<(&SubTrack, usize)> =
+        tracks.iter().filter(|t| t.kind == "sub").filter_map(|t| rank(t).map(|r| (t, r))).collect();
+    let (main, main_rank) = *subs.iter().min_by_key(|(t, r)| (t.is_signs(), *r, t.is_sdh(), !t.default, t.id))?;
+
+    // "Full (incl. Signs)" already has them; a second copy would double up.
+    // Signs go with dialogue of the same language; untagged ones go with anything.
+    let untagged = prefs.len();
+    let secondary = if signs_overlay && !main.is_signs() && !INCL_SIGNS.is_match(&main.text()) {
+        subs.iter()
+            .filter(|(t, r)| t.is_signs() && (*r == main_rank || *r == untagged || main_rank == untagged))
+            .min_by_key(|(t, _)| t.id)
+            .map(|(t, _)| t.id)
+    } else {
+        None
+    };
+    Some(SubChoice { main: Some(main.id), secondary })
 }
 
 trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}

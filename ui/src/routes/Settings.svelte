@@ -101,8 +101,12 @@
       <input bind:value={audio} />
     </label>
     <label>
-      <span>Subtitle languages <small class="muted">e.g. eng, por</small></span>
+      <span>Subtitle languages <small class="muted">in order, e.g. eng, por · full dialogue is preferred over Signs & Songs</small></span>
       <input bind:value={subs} />
+    </label>
+    <label class="check">
+      <input type="checkbox" bind:checked={s.signs_overlay} />
+      <span>When a release has a separate Signs & Songs track, show it on top of the dialogue subtitles</span>
     </label>
 
     <label>
