@@ -51,13 +51,13 @@ fn builds_sorted_lowercase_query() {
 
     // Movies: no season/episode, type=all.
     let q = SubQuery { title: "A Film".into(), langs: vec!["eng".into()], ..Default::default() };
-    assert!(search_url(&q).ends_with("languages=en&query=a%20film&type=all"));
+    assert!(search_url(&q).ends_with("languages=en&query=a%20film"));
 }
 
 #[test]
 fn imdb_ids_replace_the_title() {
     let q = SubQuery { title: "Malèna".into(), langs: vec!["eng".into()], imdb_id: Some(213847), ..Default::default() };
-    assert!(search_url(&q).ends_with("imdb_id=213847&languages=en&type=all"));
+    assert!(search_url(&q).ends_with("imdb_id=213847&languages=en"));
     let q = SubQuery { title: "A Show".into(), season: Some(2), episode: Some(5), imdb_id: Some(42), ..Default::default() };
     assert!(search_url(&q).ends_with("episode_number=5&parent_imdb_id=42&season_number=2&type=episode"));
 }

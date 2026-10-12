@@ -7,7 +7,9 @@ pub mod public;
 pub mod torznab;
 
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::http::Http;
@@ -97,11 +99,14 @@ pub struct SearchResult {
     pub published: Option<i64>,
     pub release: Release,
     pub score: i32,
+    /// The release name says it ships without subtitles (see [`likely_no_subs`]).
+    pub no_subs: bool,
 }
 
 impl SearchResult {
     pub fn new(indexer: IndexerId, title: String) -> Self {
         let release = parser::parse(&title);
+        let no_subs = likely_no_subs(indexer, &title);
         Self {
             indexer,
             indexer_name: indexer.default_name().to_string(),
@@ -116,8 +121,26 @@ impl SearchResult {
             published: None,
             release,
             score: 0,
+            no_subs,
         }
     }
+}
+
+static YTS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(yts|yify)\b").unwrap());
+// "RAW", or groups that only post raws ("Erai-raws" subs everything, despite the name).
+static RAW: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\braw\b|\b(ohys|leopard|snow)-raws\b").unwrap());
+static SUB_HINT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(subs?|subbed|subtitled?|multi-?subs?|msubs?|esubs?|hc|hardsub(bed)?|legendad[oa]|vostfr)\b").unwrap()
+});
+
+/// Only the clear cases: YTS/YIFY encodes never include subtitles, and RAW
+/// anime releases are untranslated. Most names say nothing either way, so
+/// no flag doesn't mean subtitles are there.
+pub fn likely_no_subs(indexer: IndexerId, title: &str) -> bool {
+    if SUB_HINT.is_match(title) {
+        return false;
+    }
+    indexer == IndexerId::Yts || YTS.is_match(title) || RAW.is_match(title)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -203,6 +226,8 @@ pub fn merge(lists: Vec<Vec<SearchResult>>) -> Vec<SearchResult> {
                 kept.magnet = kept.magnet.take().or(r.magnet);
                 kept.torrent_url = kept.torrent_url.take().or(r.torrent_url);
                 kept.size_bytes = kept.size_bytes.or(r.size_bytes);
+                // Same torrent, same files: any site's name that tells is enough.
+                kept.no_subs |= r.no_subs;
             }
             None => {
                 by_hash.insert(hash, out.len());

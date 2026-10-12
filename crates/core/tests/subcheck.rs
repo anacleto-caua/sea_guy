@@ -65,3 +65,28 @@ async fn flags_files_without_usable_subtitles() {
     core.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn service_pushback_pauses_instead_of_retrying() {
+    use std::time::Duration;
+    use sea_core::http::StatusError;
+    use sea_core::subs::QuotaExceeded;
+
+    let status = |code: u16| -> anyhow::Error {
+        StatusError { bucket: "opensubtitles", status: reqwest::StatusCode::from_u16(code).unwrap(), detail: String::new() }.into()
+    };
+    let hour = Duration::from_secs(3600);
+    assert_eq!(subcheck::pushback(&status(429)), Some(hour));
+    assert_eq!(subcheck::pushback(&status(401)), Some(24 * hour));
+    assert_eq!(subcheck::pushback(&status(503)), Some(hour / 2));
+    // A missing file or bad response is about that one file: no pause.
+    assert_eq!(subcheck::pushback(&status(404)), None);
+    assert_eq!(subcheck::pushback(&anyhow::anyhow!("the video file is missing on disk")), None);
+    // Quota: until the reset time the API gave (plus a minute), or a day.
+    let reset = chrono::Utc::now() + chrono::Duration::hours(2);
+    let wait = subcheck::pushback(&QuotaExceeded { reset: Some(reset) }.into()).unwrap();
+    assert!(wait > Duration::from_secs(7100) && wait < Duration::from_secs(7300), "{wait:?}");
+    assert_eq!(subcheck::pushback(&QuotaExceeded { reset: None }.into()), Some(24 * hour));
+    // Wrapped in context, still recognized.
+    assert_eq!(subcheck::pushback(&status(429).context("searching")), Some(hour));
+}

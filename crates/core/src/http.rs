@@ -9,6 +9,16 @@ use sqlx::SqlitePool;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
+/// A non-2xx response. Callers find it in the error chain to react to
+/// rate limits (429) and the like.
+#[derive(Debug, thiserror::Error)]
+#[error("{bucket}: HTTP {status} {detail}")]
+pub struct StatusError {
+    pub bucket: &'static str,
+    pub status: reqwest::StatusCode,
+    pub detail: String,
+}
+
 pub struct Http {
     client: reqwest::Client,
     db: SqlitePool,
@@ -114,7 +124,7 @@ impl Http {
             if !status.is_success() {
                 let detail = resp.text().await.unwrap_or_default();
                 let detail: String = detail.chars().take(200).collect();
-                bail!("{bucket}: HTTP {status} {detail}");
+                return Err(StatusError { bucket, status, detail }.into());
             }
             Ok(resp)
         };

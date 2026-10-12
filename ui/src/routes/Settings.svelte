@@ -241,7 +241,10 @@
       <input type="checkbox" bind:checked={s.auto_subs} />
       <span>
         Download subtitles automatically for files that have none in your languages
-        <small class="muted">needs the key · only subtitles made for the exact file (or an IMDb-identified movie)</small>
+        <small class="muted">
+          needs the key · files from the last 30 days · only subtitles made for the exact file (or an IMDb-identified movie) ·
+          pauses when OpenSubtitles says to slow down · name your API consumer "sea_guy"
+        </small>
       </span>
     </label>
 

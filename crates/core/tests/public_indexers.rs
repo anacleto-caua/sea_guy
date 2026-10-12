@@ -1,7 +1,7 @@
 use sea_core::indexers::public::{
     apibay_category, knaben_categories, parse_apibay, parse_bitsearch, parse_knaben, parse_torrents_csv, parse_yts,
 };
-use sea_core::indexers::{merge, IndexerId, Scope};
+use sea_core::indexers::{merge, IndexerId, Scope, SearchResult};
 use sea_core::parser::{Source, VideoCodec};
 
 const HASH_A: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
@@ -98,6 +98,31 @@ fn same_torrent_from_many_sites_is_merged() {
     let merged = merge(vec![a, b]);
     assert_eq!(merged.len(), 1);
     assert_eq!(merged[0].seeders, Some(90), "keeps the higher seeder count");
+}
+
+#[test]
+fn flags_releases_that_ship_without_subtitles() {
+    use sea_core::indexers::likely_no_subs;
+    assert!(likely_no_subs(IndexerId::Yts, "A Film (2000) [1080p] [BluRay]"));
+    assert!(likely_no_subs(IndexerId::Apibay, "A Film (2000) [1080p] [BluRay] [YTS.MX]"));
+    assert!(likely_no_subs(IndexerId::Knaben, "A.Film.2000.720p.BluRay.x264-YIFY"));
+    assert!(likely_no_subs(IndexerId::Nyaa, "[Ohys-Raws] Some Show - 03 (BS11 1280x720 x264 AAC).mp4"));
+    // A sub hint wins; names that don't say stay unflagged.
+    assert!(!likely_no_subs(IndexerId::Knaben, "A Film (2000) [YTS] Hardsub ENG"));
+    assert!(!likely_no_subs(IndexerId::Apibay, "A.Film.2000.1080p.BluRay.x264-GRP"));
+    assert!(!likely_no_subs(IndexerId::Nyaa, "[SubGroup] Some Show - 03 [1080p].mkv"));
+    assert!(likely_no_subs(IndexerId::Nyaa, "Some Show - 03 RAW 1080p"));
+    assert!(!likely_no_subs(IndexerId::Nyaa, "[Erai-raws] Some Show - 03 [1080p][Multiple Subtitle]"));
+    assert!(!likely_no_subs(IndexerId::Nyaa, "[Erai-raws] Some Show - 03 [1080p]"));
+    // "Rawlings" isn't RAW.
+    assert!(!likely_no_subs(IndexerId::Apibay, "Rawlings.2001.1080p.WEB-DL"));
+
+    // Merging keeps the flag even if the kept copy's name doesn't say it.
+    let mut a = SearchResult::new(IndexerId::Apibay, "A.Film.2000.1080p".into());
+    a.info_hash = Some("h".into());
+    let mut b = SearchResult::new(IndexerId::Yts, "A Film (2000) [1080p]".into());
+    b.info_hash = Some("h".into());
+    assert!(merge(vec![vec![a], vec![b]])[0].no_subs);
 }
 
 #[test]

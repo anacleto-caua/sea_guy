@@ -146,7 +146,10 @@ pub fn search_url(q: &SubQuery) -> String {
     if let Some(s) = q.season.filter(|_| q.episode.is_some()) {
         params.push(("season_number", s.to_string()));
     }
-    params.push(("type", if q.episode.is_some() { "episode" } else { "all" }.to_string()));
+    // "all" is the default; leaving defaults out gets more cache hits on their side.
+    if q.episode.is_some() {
+        params.push(("type", "episode".to_string()));
+    }
     let qs: Vec<String> = params.iter().map(|(k, v)| format!("{k}={}", urlencoding::encode(v))).collect();
     format!("{API}/subtitles?{}", qs.join("&"))
 }
@@ -209,8 +212,22 @@ pub fn pick_auto<'a>(hits: &'a [SubtitleHit], prefs: &[String], precise: bool) -
         .map(|(h, _)| h)
 }
 
+/// The daily download allowance is used up.
+#[derive(Debug, thiserror::Error)]
+#[error("OpenSubtitles daily download limit reached{}", .reset.map(|r| format!(" (resets {} UTC)", r.format("%H:%M"))).unwrap_or_default())]
+pub struct QuotaExceeded {
+    pub reset: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+pub struct Downloaded {
+    pub bytes: Vec<u8>,
+    /// Downloads left today, and when the count resets.
+    pub remaining: Option<i64>,
+    pub reset: Option<chrono::DateTime<chrono::Utc>>,
+}
+
 /// Download one subtitle file's bytes. Uses the account's daily quota.
-pub async fn download(http: &Http, api_key: &str, file_id: i64) -> Result<Vec<u8>> {
+pub async fn download(http: &Http, api_key: &str, file_id: i64) -> Result<Downloaded> {
     let body = json!({ "file_id": file_id });
     let resp = http
         .send("opensubtitles", INTERVAL, |c| {
@@ -220,11 +237,24 @@ pub async fn download(http: &Http, api_key: &str, file_id: i64) -> Result<Vec<u8
                 .header("Accept", "application/json")
                 .json(&body)
         })
-        .await?;
+        .await;
+    // 406 is how the API refuses a download over the daily quota.
+    let resp = match resp {
+        Err(e) if e.downcast_ref::<crate::http::StatusError>().is_some_and(|s| s.status.as_u16() == 406) => {
+            return Err(QuotaExceeded { reset: None }.into());
+        }
+        r => r?,
+    };
     let d: DownloadResponse = resp.json().await.context("unexpected OpenSubtitles download response")?;
-    let link = d.link.context(d.message.unwrap_or_else(|| "no download link (daily quota used up?)".into()))?;
-    let bytes = http.send("opensubtitles-files", Duration::ZERO, |c| c.get(&link)).await?.bytes().await?;
-    Ok(bytes.to_vec())
+    let reset = d.reset_time_utc.as_deref().and_then(|t| t.parse().ok());
+    let Some(link) = d.link else {
+        if d.remaining.is_some_and(|r| r <= 0) {
+            return Err(QuotaExceeded { reset }.into());
+        }
+        anyhow::bail!(d.message.unwrap_or_else(|| "no download link".into()));
+    };
+    let bytes = http.send("opensubtitles-files", INTERVAL, |c| c.get(&link)).await?.bytes().await?;
+    Ok(Downloaded { bytes: bytes.to_vec(), remaining: d.remaining, reset })
 }
 
 /// `/x/Show - 01.mkv` + "pt-BR" → `/x/Show - 01.por.srt` (adds .2, .3 if taken).
@@ -277,4 +307,6 @@ struct SubFile {
 struct DownloadResponse {
     link: Option<String>,
     message: Option<String>,
+    remaining: Option<i64>,
+    reset_time_utc: Option<String>,
 }

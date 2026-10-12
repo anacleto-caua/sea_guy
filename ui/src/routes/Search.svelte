@@ -117,6 +117,11 @@
             {#each rel.audio as a}<span class="tag">{a}</span>{/each}
             {#if rel.dual_audio}<span class="tag accent">dual audio</span>{/if}
             {#if rel.batch}<span class="tag accent">batch</span>{/if}
+            {#if r.no_subs}
+              <span class="tag nosubs" title="This kind of release ships without subtitles. With an OpenSubtitles key they can be fetched after download.">
+                ⚠ likely no subs
+              </span>
+            {/if}
           </div>
         </div>
         <div class="stats">
@@ -164,6 +169,7 @@
   form { display: flex; gap: 8px; max-width: 760px; margin-bottom: 16px; }
   form input { flex: 1; }
   .error { color: var(--danger); }
+  .tag.nosubs { color: #e0b252; border-color: #e0b252; }
   .warn { color: #e0b252; margin: 4px 0; font-size: 13px; }
   .count { margin: 8px 0; font-size: 13px; }
 

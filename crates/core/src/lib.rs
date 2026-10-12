@@ -491,7 +491,7 @@ impl Core {
             .ok_or_else(|| anyhow::anyhow!("the video file is missing on disk"))?;
         let bytes = subs::download(&self.http, &key, file_id).await?;
         let dst = subs::sub_path(&video, language, "srt");
-        std::fs::write(&dst, bytes)?;
+        std::fs::write(&dst, bytes.bytes)?;
         sqlx::query("UPDATE episodes SET subs_for = NULL WHERE id = ?").bind(episode_id).execute(&self.db).await?;
         subcheck::check(&self.db, Some(episode_id)).await?;
         Ok(dst.display().to_string())

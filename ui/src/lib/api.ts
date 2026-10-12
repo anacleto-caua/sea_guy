@@ -169,6 +169,8 @@ export interface SearchResult {
   published: number | null;
   release: Release;
   score: number;
+  /** The release name says it ships without subtitles (YTS, RAW). */
+  no_subs: boolean;
 }
 
 export interface SearchResponse {
