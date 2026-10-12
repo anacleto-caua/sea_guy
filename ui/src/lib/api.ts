@@ -291,6 +291,25 @@ export function formatTime(s: number): string {
   return h ? `${h}:${String(m).padStart(2, "0")}:${sec}` : `${m}:${sec}`;
 }
 
+/** "E5", "S2 E5", "SP1" (extras) or "Movie". */
+export function episodeLabel(e: EpisodeRow, kind: MediaKind): string {
+  if (e.season === 0) return `SP${e.number}`;
+  if (kind === "movie") return "Movie";
+  return `${e.season && e.season > 1 ? `S${e.season} ` : ""}E${e.number}`;
+}
+
+/** What "Play" starts: the first unwatched episode with a file, extras last. */
+export function nextEpisode(m: MediaDetail): EpisodeRow | null {
+  const ready = (e: EpisodeRow) => !e.watched && !!e.file_path;
+  return m.episodes.find((e) => e.season !== 0 && ready(e)) ?? m.episodes.find((e) => e.season === 0 && ready(e)) ?? null;
+}
+
+/** "▶ Resume E5 at 12:30" / "▶ Play E5". */
+export function playLabel(e: EpisodeRow, kind: MediaKind): string {
+  const l = episodeLabel(e, kind);
+  return e.position_s > 5 ? `▶ Resume ${l} at ${formatTime(e.position_s)}` : `▶ Play ${l}`;
+}
+
 export type EngineStatus =
   | { kind: "starting" }
   | { kind: "running" }

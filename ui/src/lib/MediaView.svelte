@@ -1,17 +1,39 @@
 <script lang="ts">
-  import { onDestroy } from "svelte";
-  import { api, formatSize, formatTime, type DeletePlan, type EpisodeRow, type MediaDetail, type NowPlaying } from "./api";
+  import { onDestroy, untrack } from "svelte";
+  import {
+    api,
+    episodeLabel,
+    formatSize,
+    formatTime,
+    nextEpisode,
+    playLabel,
+    type DeletePlan, 
+    type EpisodeRow,
+    type MediaDetail,
+    type NowPlaying,
+  } from "./api";
   import DeleteDialog from "./DeleteDialog.svelte";
   import FixMatch from "./FixMatch.svelte";
   import SubsPanel from "./SubsPanel.svelte";
 
-  let { id, onback, active = true }: { id: number; onback: () => void; active?: boolean } = $props();
+  let {
+    id,
+    onback,
+    active = true,
+    panel = null,
+  }: {
+    id: number;
+    onback: () => void;
+    active?: boolean;
+    /** Opened from the Library's right-click menu straight into a panel. */
+    panel?: "langs" | "fix" | null;
+  } = $props();
 
   let m = $state<MediaDetail | null>(null);
   let error = $state("");
-  let fixing = $state(false);
+  let fixing = $state(untrack(() => panel === "fix"));
   let playing = $state<NowPlaying | null>(null);
-  let editingLangs = $state(false);
+  let editingLangs = $state(untrack(() => panel === "langs"));
   let subsFor = $state<number | null>(null);
   let audio = $state("");
   let subs = $state("");
@@ -56,18 +78,11 @@
 
   const fileName = (p: string) => p.split(/[\\/]/).pop() ?? p;
   const folderOf = (p: string) => p.replace(/[\\/][^\\/]*$/, "");
-  const label = (e: EpisodeRow) =>
-    e.season === 0
-      ? `SP${e.number}`
-      : m?.kind === "movie"
-        ? "Movie"
-        : `${e.season && e.season > 1 ? `S${e.season} ` : ""}E${e.number}`;
+  const label = (e: EpisodeRow) => episodeLabel(e, m?.kind ?? "anime");
 
   const episodes = $derived(m?.episodes.filter((e) => e.season !== 0) ?? []);
   const extras = $derived(m?.episodes.filter((e) => e.season === 0) ?? []);
-  const next = $derived(
-    episodes.find((e) => !e.watched && e.file_path) ?? extras.find((e) => !e.watched && e.file_path) ?? null,
-  );
+  const next = $derived(m ? nextEpisode(m) : null);
   let busySaved = $state<number | null>(null);
 
   async function grabSaved(savedId: number) {
@@ -131,7 +146,7 @@
           <button onclick={() => run(api.stopPlayback)}>Close player</button>
         {:else if next}
           <button class="primary" onclick={() => run(() => api.playEpisode(next!.id))}>
-            {next.position_s > 5 ? `▶ Resume ${label(next)} at ${formatTime(next.position_s)}` : `▶ Play ${label(next)}`}
+            {playLabel(next, m.kind)}
           </button>
         {:else if m.episodes.some((e) => e.file_path)}
           <span class="muted">All watched</span>
