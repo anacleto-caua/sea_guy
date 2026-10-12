@@ -7,7 +7,7 @@ use sea_core::player::{find_mpv, NowPlaying};
 use sea_core::subs::SubtitleHit;
 use sea_core::torrent::{DownloadInfo, EngineStatus, SessionInfo};
 use sea_core::watchlist::SaveRequest;
-use sea_core::{net, parser, paths::AppPaths, Core, DownloadView, Settings};
+use sea_core::{net, parser, paths::AppPaths, Core, DeletePlan, DownloadView, Settings};
 use serde::Serialize;
 use tauri::{Manager, RunEvent, State};
 
@@ -131,6 +131,17 @@ async fn resume_download(core: State<'_, Core>, info_hash: String) -> CmdResult<
 #[tauri::command]
 async fn remove_download(core: State<'_, Core>, info_hash: String, delete_files: bool) -> CmdResult<()> {
     core.remove_download(&info_hash, delete_files).await.map_err(err)
+}
+
+/// Delete a library entry's files and torrents; `dry_run` only reports.
+#[tauri::command]
+async fn delete_media(core: State<'_, Core>, media_id: i64, dry_run: bool) -> CmdResult<DeletePlan> {
+    core.delete_media(media_id, dry_run).await.map_err(err)
+}
+
+#[tauri::command]
+async fn delete_episode(core: State<'_, Core>, episode_id: i64, dry_run: bool) -> CmdResult<DeletePlan> {
+    core.delete_episode(episode_id, dry_run).await.map_err(err)
 }
 
 #[tauri::command]
@@ -401,6 +412,8 @@ pub fn run() {
             pause_download,
             resume_download,
             remove_download,
+            delete_media,
+            delete_episode,
             list_interfaces,
             open_path,
             scan_library,

@@ -942,20 +942,29 @@ pub fn imported_copies(content: &Path, videos: &[PathBuf]) -> Vec<PathBuf> {
         if !v.is_file() || !from_download(v) {
             continue;
         }
-        let (Some(dir), Some(stem)) = (v.parent(), v.file_stem()) else { continue };
-        let stem = stem.to_string_lossy();
-        let sidecars = read_dir_sorted(dir).into_iter().filter(|e| {
-            let name = e.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            name.starts_with(stem.as_ref())
-                && e.extension().is_some_and(|x| SIDECAR_EXTS.iter().any(|s| x.eq_ignore_ascii_case(s)))
-        });
-        for f in std::iter::once(v.clone()).chain(sidecars) {
+        for f in std::iter::once(v.clone()).chain(sidecars(v)) {
             if !out.contains(&f) && f.is_file() && from_download(&f) {
                 out.push(f);
             }
         }
     }
     out
+}
+
+/// Subtitle/audio files next to `video` that belong to it: its stem, then a
+/// dot (`Show - 01.eng.srt`), so `Show - 010.ass` never counts for `Show - 01`.
+pub fn sidecars(video: &Path) -> Vec<PathBuf> {
+    let (Some(dir), Some(stem)) = (video.parent(), video.file_stem()) else { return Vec::new() };
+    let stem = stem.to_string_lossy();
+    read_dir_sorted(dir)
+        .into_iter()
+        .filter(|e| {
+            let name = e.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            name.strip_prefix(stem.as_ref()).is_some_and(|rest| rest.starts_with('.'))
+                && e.extension().is_some_and(|x| SIDECAR_EXTS.iter().any(|s| x.eq_ignore_ascii_case(s)))
+                && e.is_file()
+        })
+        .collect()
 }
 
 /// After deleting `file`, remove the folders it leaves empty, up to (not

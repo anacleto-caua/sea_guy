@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
-  import { api, formatSize, formatTime, type EpisodeRow, type MediaDetail, type NowPlaying } from "./api";
+  import { api, formatSize, formatTime, type DeletePlan, type EpisodeRow, type MediaDetail, type NowPlaying } from "./api";
+  import DeleteDialog from "./DeleteDialog.svelte";
   import FixMatch from "./FixMatch.svelte";
   import SubsPanel from "./SubsPanel.svelte";
 
@@ -79,6 +80,15 @@
   }
   const playingHere = $derived(playing?.media_id === m?.id ? playing : null);
 
+  /** What the delete dialog is open for: the whole entry, or one episode. */
+  let deleting = $state<{ episode: EpisodeRow | null } | null>(null);
+  function deleted(plan: DeletePlan) {
+    const whole = deleting?.episode == null;
+    deleting = null;
+    if (whole && !plan.keeps_entry) onback();
+    else if (m) load(m.id);
+  }
+
   load();
   poll();
 </script>
@@ -149,6 +159,11 @@
         <button onclick={() => (editingLangs = !editingLangs)}>Languages</button>
         <button onclick={() => (fixing = !fixing)}>{fixing ? "Cancel" : "Fix match"}</button>
         {#if m.path}<button onclick={() => api.openPath(m!.path!)}>Open folder</button>{/if}
+        {#if m.episodes.some((e) => e.file_path)}
+          <button class="danger" title="Delete the files and their torrents" onclick={() => (deleting = { episode: null })}>
+            Delete…
+          </button>
+        {/if}
       </div>
 
       {#if m.followed}
@@ -221,6 +236,7 @@
       {#if e.file_path}
         <button class="small" onclick={() => (subsFor = subsFor === e.id ? null : e.id)}>Subs</button>
         <button class="small" onclick={() => api.openPath(folderOf(e.file_path!))}>Folder</button>
+        <button class="small danger" title="Delete this episode's file" onclick={() => (deleting = { episode: e })}>Delete</button>
       {/if}
     </li>
     {#if subsFor === e.id}
@@ -235,6 +251,16 @@
     <ul class="eps">
       {#each extras as e (e.id)}{@render row(e)}{/each}
     </ul>
+  {/if}
+
+  {#if deleting}
+    <DeleteDialog
+      mediaId={m.id}
+      episodeId={deleting.episode?.id ?? null}
+      title={deleting.episode ? `${label(deleting.episode)} of ${m.title}` : m.title}
+      ondone={deleted}
+      oncancel={() => (deleting = null)}
+    />
   {/if}
 {/if}
 
@@ -287,6 +313,7 @@
   .saved .file span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   h2 small { font-size: 12px; font-weight: 400; margin-left: 6px; }
   .small { padding: 3px 10px; font-size: 12px; }
+  .danger { border-color: var(--danger); color: var(--danger); }
 
   @media (max-width: 700px) {
     .banner { display: none; }

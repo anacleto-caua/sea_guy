@@ -588,8 +588,135 @@ impl Core {
 
         self.torrents.remove(info_hash, true).await?;
         mark_removed(&self.db, info_hash).await?;
+        let failed = self.delete_library_files(&copies, &s.library_dir).await?;
+        sqlx::query("UPDATE downloads SET imported_at = NULL, import_error = NULL WHERE info_hash = ?")
+            .bind(info_hash)
+            .execute(&self.db)
+            .await?;
+        anyhow::ensure!(failed.is_empty(), "saved for later, but couldn't delete {}", failed.join("; "));
+        Ok(media_id)
+    }
+
+    /// Delete everything of a library entry: its files, their subtitle/audio
+    /// sidecars, and the torrents they came from (with the downloaded files).
+    /// The entry goes too unless it's followed or on Watch later. `dry_run`
+    /// only reports what would go, for the confirmation dialog.
+    pub async fn delete_media(&self, media_id: i64, dry_run: bool) -> Result<DeletePlan> {
+        self.delete(media_id, None, dry_run).await
+    }
+
+    /// Delete one episode's file and sidecars. Its torrent goes only when no
+    /// other file in the library still comes from it (season packs).
+    pub async fn delete_episode(&self, episode_id: i64, dry_run: bool) -> Result<DeletePlan> {
+        let media_id: i64 = sqlx::query_scalar("SELECT media_id FROM episodes WHERE id = ?")
+            .bind(episode_id)
+            .fetch_optional(&self.db)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("episode not found"))?;
+        self.delete(media_id, Some(episode_id), dry_run).await
+    }
+
+    async fn delete(&self, media_id: i64, only: Option<i64>, dry_run: bool) -> Result<DeletePlan> {
+        use std::path::{Path, PathBuf};
+        let s = self.settings().await?;
+        // Held throughout so the importer can't re-import halfway.
+        let _guard = self.library_lock.lock().await;
+        let (followed, watchlist): (bool, bool) = sqlx::query_as("SELECT followed, watchlist FROM media WHERE id = ?")
+            .bind(media_id)
+            .fetch_optional(&self.db)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("not in the library"))?;
+        let rows: Vec<(i64, Option<i64>, i64, String)> = sqlx::query_as(
+            "SELECT id, season, number, file_path FROM episodes WHERE media_id = ? AND file_path IS NOT NULL",
+        )
+        .bind(media_id)
+        .fetch_all(&self.db)
+        .await?;
+        let targets: Vec<_> = rows.iter().filter(|r| only.is_none() || only == Some(r.0)).collect();
+        let all: Vec<PathBuf> = rows.iter().map(|r| PathBuf::from(&r.3)).collect();
+        let doomed: Vec<PathBuf> = targets.iter().map(|r| PathBuf::from(&r.3)).collect();
+
+        // Downloads for this entry that haven't produced a library file yet.
+        let pending: Vec<String> = if only.is_none() {
+            sqlx::query_scalar("SELECT info_hash FROM downloads WHERE media_id = ? AND state != 'removed' AND info_hash IS NOT NULL")
+                .bind(media_id)
+                .fetch_all(&self.db)
+                .await?
+        } else {
+            Vec::new()
+        };
+
+        let mut plan = DeletePlan { keeps_entry: only.is_some() || followed || watchlist, ..Default::default() };
+        let mut remove: Vec<(String, PathBuf)> = Vec::new();
+        for t in self.torrents.list().await {
+            let fed: Vec<PathBuf> = library::imported_copies(Path::new(&t.content_path), &all)
+                .into_iter()
+                .filter(|p| all.contains(p))
+                .collect();
+            let hit = fed.iter().any(|p| doomed.contains(p));
+            if fed.iter().all(|p| doomed.contains(p)) && (hit || pending.contains(&t.info_hash)) {
+                plan.torrents.push(t.name.clone());
+                remove.push((t.info_hash.clone(), PathBuf::from(&t.content_path)));
+            } else if hit {
+                plan.kept_torrents.push(t.name.clone());
+            }
+        }
+
+        // Only files in the library or inside a torrent being removed are
+        // ever deleted; anything else is reported and left alone.
+        let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let roots: Vec<PathBuf> =
+            std::iter::once(canon(&s.library_dir)).chain(remove.iter().map(|(_, c)| canon(c))).collect();
+        let mut files = Vec::new();
+        for v in doomed.iter().filter(|v| v.is_file()) {
+            for f in std::iter::once(v.clone()).chain(library::sidecars(v)) {
+                let f_canon = canon(&f);
+                if roots.iter().any(|r| f_canon.starts_with(r)) {
+                    files.push(f);
+                } else {
+                    plan.skipped.push(f.display().to_string());
+                }
+            }
+        }
+        plan.files = files.iter().map(|f| f.display().to_string()).collect();
+        if dry_run {
+            return Ok(plan);
+        }
+
+        for (hash, _) in &remove {
+            self.torrents.remove(hash, true).await?;
+            mark_removed(&self.db, hash).await?;
+        }
+        let failed = self.delete_library_files(&files, &s.library_dir).await?;
+        let mut left = false;
+        for (id, season, number, path) in &targets {
+            if Path::new(path).is_file() {
+                left = true;
+                continue;
+            }
+            // Missing files count as deleted too.
+            sqlx::query("UPDATE episodes SET file_path = NULL WHERE id = ?").bind(id).execute(&self.db).await?;
+            // So the follower doesn't download it again.
+            if followed && *season != Some(0) {
+                sqlx::query("INSERT OR IGNORE INTO grabs (media_id, episode, release_name) VALUES (?, ?, 'deleted from library')")
+                    .bind(media_id)
+                    .bind(number)
+                    .execute(&self.db)
+                    .await?;
+            }
+        }
+        if !plan.keeps_entry && !left {
+            sqlx::query("DELETE FROM media WHERE id = ?").bind(media_id).execute(&self.db).await?;
+        }
+        anyhow::ensure!(failed.is_empty(), "couldn't delete {}", failed.join("; "));
+        Ok(plan)
+    }
+
+    /// Delete library files and clear the episodes pointing at them. Returns
+    /// the ones that couldn't be deleted.
+    async fn delete_library_files(&self, files: &[std::path::PathBuf], library_dir: &std::path::Path) -> Result<Vec<String>> {
         let mut failed = Vec::new();
-        for f in &copies {
+        for f in files {
             if let Err(e) = std::fs::remove_file(f) {
                 failed.push(format!("{}: {e}", f.display()));
                 continue;
@@ -598,14 +725,9 @@ impl Core {
                 .bind(f.to_string_lossy().as_ref())
                 .execute(&self.db)
                 .await?;
-            library::remove_empty_parents(f, &s.library_dir);
+            library::remove_empty_parents(f, library_dir);
         }
-        sqlx::query("UPDATE downloads SET imported_at = NULL, import_error = NULL WHERE info_hash = ?")
-            .bind(info_hash)
-            .execute(&self.db)
-            .await?;
-        anyhow::ensure!(failed.is_empty(), "saved for later, but couldn't delete {}", failed.join("; "));
-        Ok(media_id)
+        Ok(failed)
     }
 
     pub async fn remove_saved(&self, saved_id: i64) -> Result<()> {
@@ -643,6 +765,21 @@ impl Core {
         self.db.close().await;
         tracing::info!("sea_core shut down");
     }
+}
+
+/// What a library delete removes; a dry run returns it for the confirmation.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct DeletePlan {
+    /// Library files: videos and their subtitle/audio sidecars.
+    pub files: Vec<String>,
+    /// Torrents removed together with their downloaded files.
+    pub torrents: Vec<String>,
+    /// Torrents kept because other library files still come from them.
+    pub kept_torrents: Vec<String>,
+    /// Files outside the library and the removed torrents: never deleted.
+    pub skipped: Vec<String>,
+    /// The entry stays (followed, on Watch later, or a single episode).
+    pub keeps_entry: bool,
 }
 
 /// A torrent as the Downloads page shows it.

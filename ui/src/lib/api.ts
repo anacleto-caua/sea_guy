@@ -227,6 +227,8 @@ export const api = {
   moveToLater: (infoHash: string) => invoke<number>("move_to_later", { infoHash }),
   removeDownload: (infoHash: string, deleteFiles: boolean) =>
     invoke<void>("remove_download", { infoHash, deleteFiles }),
+  deleteMedia: (mediaId: number, dryRun: boolean) => invoke<DeletePlan>("delete_media", { mediaId, dryRun }),
+  deleteEpisode: (episodeId: number, dryRun: boolean) => invoke<DeletePlan>("delete_episode", { episodeId, dryRun }),
   listInterfaces: () => invoke<NetInterface[]>("list_interfaces"),
   openPath: (path: string) => invoke<void>("open_path", { path }),
   scanLibrary: () => invoke<ScanReport>("scan_library"),
@@ -319,6 +321,15 @@ export interface DownloadInfo {
 }
 
 // Mirrors sea_core::DownloadView (DownloadInfo flattened in).
+/** What a library delete removes (a dry run only reports it). */
+export interface DeletePlan {
+  files: string[];
+  torrents: string[];
+  kept_torrents: string[];
+  skipped: string[];
+  keeps_entry: boolean;
+}
+
 export interface DownloadView extends DownloadInfo {
   uploaded_total: number;
   downloaded_total: number;
