@@ -5,6 +5,7 @@
   import DeleteDialog from "../lib/DeleteDialog.svelte";
   import MediaMenu from "../lib/MediaMenu.svelte";
   import MediaView from "../lib/MediaView.svelte";
+  import { nav, type Panel } from "../lib/nav.svelte";
 
   let { active = true }: { active?: boolean } = $props();
 
@@ -13,9 +14,8 @@
   let items = $state<MediaSummary[]>([]);
   let filter = $state<Filter>("all");
   let query = $state("");
-  let selected = $state<number | null>(null);
-  /** Panel the show page opens on (from the right-click menu). */
-  let panel = $state<"langs" | "fix" | null>(null);
+  // Which show is open lives in the app-wide history (mouse back/forward).
+  const selected = $derived(nav.loc.media);
   let menu = $state<{ item: MediaSummary; x: number; y: number } | null>(null);
   let deleting = $state<MediaSummary | null>(null);
   let scanning = $state(false);
@@ -82,9 +82,8 @@
     ["unmatched", `Unmatched (${unmatchedCount})`],
   ]);
 
-  function open(id: number, p: "langs" | "fix" | null = null) {
-    panel = p;
-    selected = id;
+  function open(id: number, panel: Panel = null) {
+    nav.go({ media: id, panel });
   }
 
   async function play(m: MediaSummary) {
@@ -107,14 +106,15 @@
     if (active && selected == null && !scanning) load();
   }, 5000);
   onDestroy(() => clearInterval(timer));
+  // Also on coming back from a show page, which may have changed things.
   $effect(() => {
-    if (active) load();
+    if (active && selected == null) load();
   });
 </script>
 
 {#if selected != null}
   {#key selected}
-    <MediaView id={selected} {active} {panel} onback={() => { selected = null; load(); }} />
+    <MediaView id={selected} {active} panel={nav.loc.panel} onback={() => nav.go({ media: null })} />
   {/key}
 {:else}
   <div class="head">
@@ -211,14 +211,13 @@
 {/if}
 
 {#if menu}
-  {@const target = menu.item}
   <MediaMenu
-    item={target}
+    item={menu.item}
     x={menu.x}
     y={menu.y}
     onclose={() => (menu = null)}
-    onopen={(p) => open(target.id, p)}
-    ondelete={() => (deleting = target)}
+    onopen={(item, p) => open(item.id, p)}
+    ondelete={(item) => (deleting = item)}
     onchanged={load}
     onerror={(e) => (error = e)}
   />
@@ -228,7 +227,11 @@
   <DeleteDialog
     mediaId={deleting.id}
     title={deleting.title}
-    ondone={() => { deleting = null; load(); }}
+    ondone={(plan) => {
+      if (!plan.keeps_entry) nav.forget(deleting!.id);
+      deleting = null;
+      load();
+    }}
     oncancel={() => (deleting = null)}
   />
 {/if}

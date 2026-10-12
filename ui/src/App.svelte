@@ -3,6 +3,7 @@
   import Library from "./routes/Library.svelte";
   import Downloads from "./routes/Downloads.svelte";
   import SettingsPage from "./routes/Settings.svelte";
+  import { nav, type Tab } from "./lib/nav.svelte";
 
   const pages = [
     { id: "library", label: "Library", component: Library },
@@ -11,37 +12,58 @@
     { id: "settings", label: "Settings", component: SettingsPage },
   ] as const;
 
-  let current = $state<(typeof pages)[number]["id"]>("library");
+  // Clicking the open Library tab again leaves the show page, like a home button.
+  function select(id: Tab) {
+    nav.go(id === "library" && nav.loc.tab === "library" ? { media: null } : { tab: id });
+  }
+
+  // Mouse back/forward (buttons 3/4). Default prevented on both press and
+  // release, or the webview tries its own history navigation.
+  function onmouse(e: MouseEvent) {
+    if (e.button !== 3 && e.button !== 4) return;
+    e.preventDefault();
+    if (e.type === "mouseup") {
+      if (e.button === 3) nav.back();
+      else nav.forward();
+    }
+  }
 </script>
+
+<svelte:window onmousedown={onmouse} onmouseup={onmouse} />
 
 <div class="shell">
   <nav>
     <div class="brand">sea_guy</div>
     {#each pages as p}
-      <button class:active={current === p.id} onclick={() => (current = p.id)}>{p.label}</button>
+      <button class:active={nav.loc.tab === p.id} onclick={() => select(p.id)}>{p.label}</button>
     {/each}
   </nav>
   <!-- Every page stays mounted so switching tabs keeps searches, filters and scroll. -->
   {#each pages as p (p.id)}
-    <main hidden={current !== p.id}>
-      <p.component active={current === p.id} />
+    <main hidden={nav.loc.tab !== p.id}>
+      <p.component active={nav.loc.tab === p.id} />
     </main>
   {/each}
 </div>
 
 <style>
-  .shell { display: grid; grid-template-columns: 180px 1fr; height: 100%; }
+  .shell { display: grid; grid-template-columns: 220px 1fr; height: 100%; }
   nav {
     background: var(--panel);
     border-right: 1px solid var(--border);
-    padding: 16px 10px;
+    padding: 20px 12px;
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 6px;
   }
-  .brand { font-weight: 700; font-size: 17px; padding: 4px 10px 16px; color: var(--accent); }
-  nav button { text-align: left; background: none; border: 1px solid transparent; }
+  .brand { font-weight: 700; font-size: 20px; padding: 4px 14px 20px; color: var(--accent); }
+  nav button { text-align: left; background: none; border: 1px solid transparent; font-size: 16px; padding: 11px 14px; }
   nav button.active { background: var(--panel-2); border-color: var(--border); }
+  @media (min-width: 2000px) {
+    .shell { grid-template-columns: 260px 1fr; }
+    .brand { font-size: 23px; }
+    nav button { font-size: 18px; padding: 13px 16px; }
+  }
   main { overflow: auto; padding: 24px 28px; }
   main[hidden] { display: none; }
 
@@ -57,7 +79,7 @@
       border-top: 1px solid var(--border);
     }
     .brand { display: none; }
-    nav button { text-align: center; flex: 1; padding: 8px 4px; }
+    nav button { text-align: center; flex: 1; padding: 8px 4px; font-size: 14px; }
     main { padding: 16px; }
   }
 </style>

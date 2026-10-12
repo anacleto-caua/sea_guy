@@ -14,6 +14,7 @@
   } from "./api";
   import DeleteDialog from "./DeleteDialog.svelte";
   import FixMatch from "./FixMatch.svelte";
+  import { nav } from "./nav.svelte";
   import SubsPanel from "./SubsPanel.svelte";
 
   let {
@@ -100,7 +101,8 @@
   function deleted(plan: DeletePlan) {
     const whole = deleting?.episode == null;
     deleting = null;
-    if (whole && !plan.keeps_entry) onback();
+    // The entry is gone: drop it from history too, so back doesn't return to it.
+    if (whole && !plan.keeps_entry) nav.forget(id);
     else if (m) load(m.id);
   }
 
@@ -165,7 +167,7 @@
           title="Keep it on the Watch later list"
           onclick={() => run(() => api.setWatchLater(m!.id, !m!.watchlist)).then(() => {
             // An entry that only existed for the list is gone after removing it.
-            if (m!.watchlist && !m!.path && !m!.episodes.length && !m!.followed) onback();
+            if (m!.watchlist && !m!.path && !m!.episodes.length && !m!.followed) nav.forget(m!.id);
             else load(m!.id);
           })}
         >
@@ -280,7 +282,7 @@
 {/if}
 
 <style>
-  .back { background: none; border: none; padding: 0; color: var(--muted); margin-bottom: 12px; }
+  .back { font-size: 16px; font-weight: 600; padding: 10px 18px; margin-bottom: 16px; }
   .back:hover { color: var(--accent); }
   .error { color: var(--danger); }
 

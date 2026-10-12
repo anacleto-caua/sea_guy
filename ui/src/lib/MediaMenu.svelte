@@ -18,8 +18,8 @@
     x: number;
     y: number;
     onclose: () => void;
-    onopen: (panel: "langs" | "fix" | null) => void;
-    ondelete: () => void;
+    onopen: (item: MediaSummary, panel: "langs" | "fix" | null) => void;
+    ondelete: (item: MediaSummary) => void;
     onchanged: () => void;
     onerror: (message: string) => void;
   } = $props();
@@ -45,7 +45,13 @@
   const next = $derived(m ? nextEpisode(m) : null);
   const hasFiles = $derived(m?.episodes.some((e) => e.file_path) ?? false);
 
-  /** Run a menu action, close, and refresh the Library. */
+  /** Act before closing: closing unmounts the menu. */
+  function then(fn: () => void) {
+    fn();
+    onclose();
+  }
+
+  /** Close, run an API action, and refresh the Library. */
   async function act(fn: () => Promise<unknown>) {
     onclose();
     try {
@@ -77,7 +83,7 @@
     {:else if hasFiles}
       <div class="muted loading">All watched</div>
     {/if}
-    <button role="menuitem" onclick={() => { onclose(); onopen(null); }}>Open</button>
+    <button role="menuitem" onclick={() => then(() => onopen(item, null))}>Open</button>
     <hr />
     {#if m.kind !== "movie"}
       <button role="menuitem" onclick={() => act(() => api.setFollowed(m!.id, !m!.followed))}>
@@ -87,16 +93,16 @@
     <button role="menuitem" onclick={() => act(() => api.setWatchLater(m!.id, !m!.watchlist))}>
       {m.watchlist ? "Remove from Watch later" : "☆ Watch later"}
     </button>
-    <button role="menuitem" onclick={() => { onclose(); onopen("langs"); }}>Languages…</button>
-    <button role="menuitem" onclick={() => { onclose(); onopen("fix"); }}>Fix match…</button>
+    <button role="menuitem" onclick={() => then(() => onopen(item, "langs"))}>Languages…</button>
+    <button role="menuitem" onclick={() => then(() => onopen(item, "fix"))}>Fix match…</button>
     {#if m.path}
-      <button role="menuitem" onclick={() => { onclose(); api.openPath(m!.path!).catch((e) => onerror(String(e))); }}>
+      <button role="menuitem" onclick={() => then(() => api.openPath(m!.path!).catch((e) => onerror(String(e))))}>
         Open folder
       </button>
     {/if}
     {#if hasFiles}
       <hr />
-      <button role="menuitem" class="danger" onclick={() => { onclose(); ondelete(); }}>Delete…</button>
+      <button role="menuitem" class="danger" onclick={() => then(() => ondelete(item))}>Delete…</button>
     {/if}
   {/if}
 </div>
