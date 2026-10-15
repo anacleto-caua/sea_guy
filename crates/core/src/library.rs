@@ -574,8 +574,14 @@ pub struct MediaSummary {
     /// Regular episodes with a file on disk.
     pub available: i64,
     pub watched: i64,
+    /// Episodes' worth watched: finished ones count 1, started ones their fraction.
+    pub progress: f64,
     /// Specials/recaps/bonus files on disk.
     pub extras: i64,
+    /// Same as `watched`/`progress`, for extras: a show whose only file is a
+    /// single-file compilation tracks its progress there.
+    pub extras_watched: i64,
+    pub extras_progress: f64,
     pub matched: bool,
     pub followed: bool,
     /// Saved from Search for later.
@@ -591,7 +597,16 @@ pub async fn list(db: &SqlitePool) -> Result<Vec<MediaSummary>> {
         "SELECT m.id, m.kind, m.title, m.year, m.cover_url, m.format, m.total_episodes,
                 COUNT(CASE WHEN e.season IS NOT 0 THEN e.file_path END) AS available,
                 COALESCE(SUM(CASE WHEN e.season IS NOT 0 THEN e.watched END), 0) AS watched,
+                COALESCE(SUM(CASE WHEN e.season IS NOT 0 THEN
+                    CASE WHEN e.watched THEN 1.0
+                         WHEN e.duration_s > 0 THEN MIN(e.position_s / e.duration_s, 1.0)
+                         ELSE 0.0 END END), 0.0) AS progress,
                 COUNT(CASE WHEN e.season = 0 THEN e.file_path END) AS extras,
+                COALESCE(SUM(CASE WHEN e.season = 0 AND e.file_path IS NOT NULL THEN e.watched END), 0) AS extras_watched,
+                COALESCE(SUM(CASE WHEN e.season = 0 AND e.file_path IS NOT NULL THEN
+                    CASE WHEN e.watched THEN 1.0
+                         WHEN e.duration_s > 0 THEN MIN(e.position_s / e.duration_s, 1.0)
+                         ELSE 0.0 END END), 0.0) AS extras_progress,
                 (m.anilist_id IS NOT NULL OR m.tmdb_id IS NOT NULL OR m.imdb_id IS NOT NULL) AS matched,
                 m.followed, m.watchlist,
                 (SELECT COUNT(*) FROM saved_releases r WHERE r.media_id = m.id) AS saved_releases

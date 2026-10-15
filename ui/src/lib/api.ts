@@ -37,7 +37,12 @@ export interface MediaSummary {
   total_episodes: number | null;
   available: number;
   watched: number;
+  /** Episodes' worth watched: finished ones count 1, started ones their fraction. */
+  progress: number;
   extras: number;
+  /** Same as watched/progress, for extras (a show that's only a single-file compilation). */
+  extras_watched: number;
+  extras_progress: number;
   matched: boolean;
   followed: boolean;
   watchlist: boolean;

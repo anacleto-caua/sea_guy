@@ -388,20 +388,23 @@ impl Core {
         tokio::spawn(async move {
             while let Some(ev) = rx.recv().await {
                 let res = match ev {
-                    player::PlayerEvent::Progress { position_s, .. } => {
-                        sqlx::query("UPDATE episodes SET position_s = ? WHERE id = ?")
+                    player::PlayerEvent::Progress { position_s, duration_s } => {
+                        sqlx::query("UPDATE episodes SET position_s = ?, duration_s = COALESCE(?, duration_s) WHERE id = ?")
                             .bind(position_s)
+                            .bind(duration_s)
                             .bind(episode_id)
                             .execute(&db)
                             .await
                     }
-                    player::PlayerEvent::Ended { position_s, watched, .. } => {
+                    player::PlayerEvent::Ended { position_s, duration_s, watched } => {
                         sqlx::query(
-                            "UPDATE episodes SET watched = MAX(watched, ?), position_s = CASE WHEN ? THEN 0 ELSE ? END WHERE id = ?",
+                            "UPDATE episodes SET watched = MAX(watched, ?), position_s = CASE WHEN ? THEN 0 ELSE ? END,
+                                    duration_s = COALESCE(?, duration_s) WHERE id = ?",
                         )
                         .bind(watched)
                         .bind(watched)
                         .bind(position_s)
+                        .bind(duration_s)
                         .bind(episode_id)
                         .execute(&db)
                         .await

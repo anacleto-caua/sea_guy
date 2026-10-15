@@ -82,6 +82,17 @@
     ["unmatched", `Unmatched (${unmatchedCount})`],
   ]);
 
+  /** Watched out of the whole show (announced episodes when known), extras left out,
+   *  unless extras are all there is (a single-file compilation stands in for the show). */
+  function progress(m: MediaSummary) {
+    if (m.available === 0 && m.extras > 0) {
+      const total = m.extras;
+      return { total, watched: m.extras_watched, pct: (100 * m.extras_progress) / total };
+    }
+    const total = Math.max(m.total_episodes ?? 0, m.available, m.watched);
+    return { total, watched: m.watched, pct: total ? (100 * m.progress) / total : 0 };
+  }
+
   function open(id: number, panel: Panel = null) {
     nav.go({ media: id, panel });
   }
@@ -176,6 +187,7 @@
 
   <div class="grid">
     {#each shown as m (m.id)}
+      {@const p = progress(m)}
       <div class="card" role="group" oncontextmenu={(e) => openMenu(e, m)}>
         <button class="open" onclick={() => open(m.id)} title={m.title}>
           <div class="poster">
@@ -207,6 +219,13 @@
           </div>
           <div class="title">{m.title}</div>
           <div class="sub muted">{[m.year, m.format].filter(Boolean).join(" · ")}</div>
+          <!-- Nothing for an unwatched single file: an empty bar says nothing. -->
+          {#if p.pct >= 1 || (p.total > 1 && m.available + m.extras > 0)}
+            <div class="progress" title="{p.watched} of {p.total} watched">
+              {#if p.pct >= 1}<div class="track"><div class="fill" style:width="{p.pct}%"></div></div>{/if}
+              {#if p.total > 1}<span class="muted">{p.watched}/{p.total}</span>{/if}
+            </div>
+          {/if}
         </button>
         {#if m.available + m.extras > 0}
           <!-- Sits over the poster; a sibling of the card button since buttons can't nest. -->
@@ -310,4 +329,7 @@
   .head-actions { display: flex; gap: 8px; }
   .title { font-weight: 600; font-size: 15px; margin-top: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .sub { font-size: 13px; margin-top: 2px; }
+  .progress { display: flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 12px; }
+  .track { flex: 1; height: 4px; border-radius: 2px; background: var(--panel-2); overflow: hidden; }
+  .fill { height: 100%; background: var(--accent); }
 </style>
