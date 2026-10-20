@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashSet};
 use serde::Serialize;
 
 use crate::indexers::SearchResult;
-use crate::metadata::{normalize, similarity, strip_season_words};
+use crate::metadata::{normalize, similarity, strip_season_words, MATCH_THRESHOLD};
 use crate::parser::{Episodes, Release};
 use crate::scoring::Profile;
 
@@ -39,6 +39,16 @@ pub struct FollowReport {
     pub title: String,
     /// Release names started this run.
     pub grabbed: Vec<String>,
+    pub error: Option<String>,
+}
+
+/// Outcome of "Find & download" on a Watch later entry.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct LaterReport {
+    /// Release names started.
+    pub grabbed: Vec<String>,
+    /// Close results that weren't safe to start automatically.
+    pub candidates: Vec<SearchResult>,
     pub error: Option<String>,
 }
 
@@ -74,17 +84,63 @@ pub fn title_season(title: &str) -> Option<u32> {
     None
 }
 
+/// Best similarity of a release title to any of the entry's titles.
+fn title_similarity(titles: &[String], rel_title: &str) -> f64 {
+    if rel_title.is_empty() {
+        return 0.0;
+    }
+    titles
+        .iter()
+        .map(|title| similarity(rel_title, title).max(similarity(rel_title, &strip_season_words(title))))
+        .fold(0.0, f64::max)
+}
+
 /// Is this release the followed show (right title, right season)?
 pub fn release_matches(t: &FollowTarget, rel: &Release) -> bool {
-    if rel.title.is_empty() {
-        return false;
-    }
-    let sim = t
-        .titles
+    title_similarity(&t.titles, &rel.title) >= GRAB_SIMILARITY && rel.season.unwrap_or(1) == t.season()
+}
+
+/// Statuses (AniList, TMDB, Cinemeta) that mean no more episodes are coming.
+pub fn is_finished(status: Option<&str>) -> bool {
+    status.is_some_and(|s| ["finished", "ended", "canceled", "cancelled"].contains(&s.to_ascii_lowercase().as_str()))
+}
+
+/// Is this release the movie? Movie titles differ by a letter ("Alien" vs
+/// "Aliens"), so the normalized title must equal one of the entry's; when
+/// the entry has a year the release must carry one within a year of it.
+/// No episode or season markers.
+pub fn movie_matches(titles: &[String], year: Option<u32>, rel: &Release) -> bool {
+    let year_ok = match year {
+        Some(y) => rel.year.is_some_and(|r| r.abs_diff(y) <= 1),
+        None => true,
+    };
+    let name = normalize(&rel.title);
+    !name.is_empty()
+        && titles.iter().any(|t| normalize(t) == name)
+        && year_ok
+        && rel.episodes.is_none()
+        && rel.season.is_none()
+        && !rel.batch
+}
+
+/// The best-ranked release of the movie with enough seeders.
+/// `results` must already be ranked by the profile.
+pub fn pick_movie(titles: &[String], year: Option<u32>, results: &[SearchResult], profile: &Profile) -> Option<Grab> {
+    results
         .iter()
-        .map(|title| similarity(&rel.title, title).max(similarity(&rel.title, &strip_season_words(title))))
-        .fold(0.0, f64::max);
-    sim >= GRAB_SIMILARITY && rel.season.unwrap_or(1) == t.season()
+        .find(|r| r.seeders.unwrap_or(0) >= profile.min_seeders && movie_matches(titles, year, &r.release))
+        .map(|r| Grab { result: r.clone(), episodes: Vec::new() })
+}
+
+/// Results that look like the entry by the manual-match title bar, for
+/// choosing by hand when nothing was safe to start automatically.
+pub fn near_misses(titles: &[String], results: &[SearchResult], limit: usize) -> Vec<SearchResult> {
+    results
+        .iter()
+        .filter(|r| title_similarity(titles, &r.release.title) >= MATCH_THRESHOLD)
+        .take(limit)
+        .cloned()
+        .collect()
 }
 
 /// Pick at most one release per missing episode, best-ranked first.

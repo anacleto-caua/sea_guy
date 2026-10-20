@@ -7,10 +7,12 @@
     formatTime,
     nextEpisode,
     playLabel,
-    type DeletePlan, 
+    type DeletePlan,
     type EpisodeRow,
+    type LaterReport,
     type MediaDetail,
     type NowPlaying,
+    type SearchResult,
   } from "./api";
   import DeleteDialog from "./DeleteDialog.svelte";
   import FixMatch from "./FixMatch.svelte";
@@ -93,6 +95,32 @@
     });
     busySaved = null;
     if (m) load(m.id);
+  }
+
+  // "Find & download": strict picks start right away; close calls are listed to choose from.
+  let finding = $state(false);
+  let findReport = $state<LaterReport | null>(null);
+  let busyCandidate = $state<string | null>(null);
+  async function findAndDownload() {
+    if (!m) return;
+    finding = true;
+    findReport = null;
+    await run(async () => {
+      findReport = await api.grabForLater(m!.id);
+    });
+    finding = false;
+    load(m.id);
+  }
+  async function grabCandidate(r: SearchResult) {
+    const link = r.magnet ?? r.torrent_url;
+    if (!m || !link) return;
+    busyCandidate = r.title;
+    await run(async () => {
+      await api.downloadFor(m!.id, r.title, link);
+      findReport = { grabbed: [r.title], candidates: [], error: null };
+    });
+    busyCandidate = null;
+    load(m.id);
   }
   const playingHere = $derived(playing?.media_id === m?.id ? playing : null);
 
@@ -189,6 +217,15 @@
         >
           {m.watchlist ? "☆ On Watch later" : "☆ Watch later"}
         </button>
+        {#if m.watchlist && !(m.kind === "movie" && m.episodes.some((e) => e.file_path))}
+          <button
+            title="Search the sources and start the release that matches; close calls are listed to pick from"
+            disabled={finding}
+            onclick={findAndDownload}
+          >
+            {finding ? "Searching…" : "⬇ Find & download"}
+          </button>
+        {/if}
         <button onclick={() => (editingLangs = !editingLangs)}>Languages</button>
         <button onclick={() => (fixing = !fixing)}>{fixing ? "Cancel" : "Fix match"}</button>
         {#if m.path}<button onclick={() => api.openPath(m!.path!)}>Open folder</button>{/if}
@@ -198,6 +235,34 @@
           </button>
         {/if}
       </div>
+
+      {#if findReport}
+        <div class="find">
+          {#if findReport.grabbed.length}
+            <span class="ok">Started: {findReport.grabbed.join(" · ")}</span>
+          {:else if findReport.candidates.length}
+            <span class="muted">No release matched closely enough to start on its own. Pick one:</span>
+          {:else}
+            <span class="muted">Nothing found for this title.</span>
+          {/if}
+          {#if findReport.error}<span class="error">{findReport.error}</span>{/if}
+        </div>
+        {#if findReport.candidates.length}
+          <ul class="saved">
+            {#each findReport.candidates as r (r.title)}
+              <li>
+                <div class="file">
+                  <span title={r.title}>{r.title}</span>
+                  <span class="muted">{[formatSize(r.size_bytes), r.seeders != null ? `▲ ${r.seeders}` : null, r.indexer_name].filter(Boolean).join(" · ")}</span>
+                </div>
+                <button class="small primary" disabled={busyCandidate !== null} onclick={() => grabCandidate(r)}>
+                  {busyCandidate === r.title ? "Fetching…" : "Download"}
+                </button>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      {/if}
 
       {#if missingSubs.length}
         <div class="subs-warn">
@@ -363,6 +428,9 @@
   h2 small { font-size: 12px; font-weight: 400; margin-left: 6px; }
   .small { padding: 3px 10px; font-size: 12px; }
   .danger { border-color: var(--danger); color: var(--danger); }
+  .find { margin-top: 12px; font-size: 13px; display: flex; gap: 10px; flex-wrap: wrap; }
+  .find + .saved { margin-top: 8px; }
+  .ok { color: var(--ok); }
   .subs-warn { margin-top: 12px; color: #e0b252; font-size: 13px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
   .nosubs { flex: 0 0 auto; font-size: 11px; font-weight: 600; color: #e0b252; border: 1px solid #e0b252; border-radius: 4px; padding: 0 5px; }
   .warn-btn { border-color: #e0b252; color: #e0b252; }

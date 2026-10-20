@@ -36,7 +36,7 @@ npx tauri build                                # release exe + MSI/NSIS
 npx tauri android build --debug --apk --target aarch64
 ```
 
-Live tests worth knowing: `indexers live_search`, `public_indexers live_movie_search`, `library live_anilist_matches` / `live_scan` (needs `SEA_LIBRARY`), `torrent live_download` (Big Buck Bunny, CC-BY), `automation live_dry_run` (needs `SEA_FOLLOW`, searches only), `subs live_search` (needs `SEA_OPENSUBTITLES_KEY`), `watchlist live_cinemeta_matches`, `probe live_probe` (needs `SEA_PROBE_FILE`, read-only). `torrent live_download` also checks `content_path`. Player tests drive real mpv with `av://lavfi:testsrc` and skip if mpv is missing.
+Live tests worth knowing: `indexers live_search`, `public_indexers live_movie_search`, `library live_anilist_matches` / `live_scan` (needs `SEA_LIBRARY`), `torrent live_download` (Big Buck Bunny, CC-BY), `automation live_dry_run` (needs `SEA_FOLLOW`, searches only), `automation live_movie_dry_run` (needs `SEA_MOVIE="Title|Year"`, searches only), `subs live_search` (needs `SEA_OPENSUBTITLES_KEY`), `watchlist live_cinemeta_matches`, `probe live_probe` (needs `SEA_PROBE_FILE`, read-only). `torrent live_download` also checks `content_path`. Player tests drive real mpv with `av://lavfi:testsrc` and skip if mpv is missing.
 
 Before committing: clippy clean, `npm run check` clean, `cargo test -p sea_core` green.
 

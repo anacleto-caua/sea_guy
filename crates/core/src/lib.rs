@@ -580,6 +580,94 @@ impl Core {
         Ok(info)
     }
 
+    /// "Find & download" for a Watch later entry: search its titles and start
+    /// what passes the follower's strict checks (the movie, or the missing
+    /// episodes / one complete batch). Anything less certain comes back as
+    /// candidates to pick by hand.
+    pub async fn grab_for_later(&self, media_id: i64) -> Result<automation::LaterReport> {
+        type Row = (String, String, String, Option<i64>, Option<i64>, Option<String>);
+        let (kind, title, alt, year, total, status): Row =
+            sqlx::query_as("SELECT kind, title, alt_titles, year, total_episodes, status FROM media WHERE id = ?")
+                .bind(media_id)
+                .fetch_optional(&self.db)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("library entry not found"))?;
+        let mut titles = vec![title];
+        for t in serde_json::from_str::<Vec<String>>(&alt).unwrap_or_default() {
+            if !titles.iter().any(|x| x.eq_ignore_ascii_case(&t)) {
+                titles.push(t);
+            }
+        }
+        let movie = kind == "movie";
+        let have: std::collections::HashSet<u32> = sqlx::query_scalar::<_, i64>(
+            "SELECT number FROM episodes WHERE media_id = ? AND file_path IS NOT NULL AND COALESCE(season, 1) != 0
+             UNION SELECT episode FROM grabs WHERE media_id = ?",
+        )
+        .bind(media_id)
+        .bind(media_id)
+        .fetch_all(&self.db)
+        .await?
+        .into_iter()
+        .filter_map(|n| u32::try_from(n).ok())
+        .collect();
+        if movie {
+            let busy: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM downloads WHERE media_id = ? AND state != 'removed')",
+            )
+            .bind(media_id)
+            .fetch_one(&self.db)
+            .await?;
+            anyhow::ensure!(have.is_empty() && !busy, "already downloaded or downloading");
+        }
+
+        let s = self.settings().await?;
+        let (scope, profile) = match kind.as_str() {
+            "movie" => (indexers::Scope::Movies, &s.movie_profile),
+            "series" => (indexers::Scope::Tv, &s.profile),
+            _ => (indexers::Scope::Anime, &s.profile),
+        };
+        let target = automation::FollowTarget {
+            media_id,
+            titles: titles.clone(),
+            total_episodes: total.and_then(|t| u32::try_from(t).ok()),
+            finished: automation::is_finished(status.as_deref()),
+        };
+        let year = year.and_then(|y| u32::try_from(y).ok());
+
+        // Main title first; an alternative title only if that finds nothing to start.
+        let mut report = automation::LaterReport::default();
+        let mut seen = std::collections::HashSet::new();
+        let mut all = Vec::new();
+        for query in titles.iter().take(2) {
+            let resp = indexers::search(&self.http, query, profile, scope, s.sources()).await;
+            if resp.results.is_empty() && !resp.errors.is_empty() {
+                report.error = Some(resp.errors.iter().map(|e| e.message.clone()).collect::<Vec<_>>().join("; "));
+            }
+            let grabs = if movie {
+                automation::pick_movie(&titles, year, &resp.results, profile).into_iter().collect()
+            } else {
+                automation::pick_grabs(&target, &resp.results, &have, profile)
+            };
+            all.extend(resp.results.into_iter().filter(|r| seen.insert(r.title.clone())));
+            if !grabs.is_empty() {
+                let (grabbed, error) = start_grabs(&self.db, &self.torrents, media_id, &grabs).await?;
+                report.grabbed = grabbed;
+                report.error = error;
+                break;
+            }
+        }
+        if report.grabbed.is_empty() {
+            all.sort_by(|a, b| b.score.cmp(&a.score).then(b.seeders.cmp(&a.seeders)));
+            report.candidates = automation::near_misses(&titles, &all, 8);
+        }
+        Ok(report)
+    }
+
+    /// Start a release picked by hand for a library entry.
+    pub async fn download_for(&self, media_id: i64, release_name: &str, link: &str) -> Result<DownloadInfo> {
+        record_download(&self.db, &self.torrents, Some(media_id), release_name, link).await
+    }
+
     /// "Move to later": put a download back on the Watch later list, then
     /// delete its torrent files and the library files imported from them.
     /// Episode rows keep their watch history; a later download re-imports.
@@ -865,6 +953,42 @@ async fn record_download(
     Ok(info)
 }
 
+/// Start picked releases for a library entry and record which episodes they
+/// cover, so the follower doesn't grab them again. Returns the names started
+/// and the last error.
+async fn start_grabs(
+    db: &SqlitePool,
+    torrents: &TorrentEngine,
+    media_id: i64,
+    grabs: &[automation::Grab],
+) -> Result<(Vec<String>, Option<String>)> {
+    let mut grabbed = Vec::new();
+    let mut error = None;
+    for grab in grabs {
+        let r = &grab.result;
+        let Some(link) = r.magnet.as_deref().or(r.torrent_url.as_deref()) else { continue };
+        // Metadata for a magnet can take a while; don't let one dead torrent stall the rest.
+        let added = tokio::time::timeout(Duration::from_secs(120), record_download(db, torrents, Some(media_id), &r.title, link)).await;
+        match added {
+            Ok(Ok(info)) => {
+                for ep in &grab.episodes {
+                    sqlx::query("INSERT OR IGNORE INTO grabs (media_id, episode, info_hash, release_name) VALUES (?, ?, ?, ?)")
+                        .bind(media_id)
+                        .bind(ep)
+                        .bind(&info.info_hash)
+                        .bind(&r.title)
+                        .execute(db)
+                        .await?;
+                }
+                grabbed.push(r.title.clone());
+            }
+            Ok(Err(e)) => error = Some(format!("{}: {e:#}", r.title)),
+            Err(_) => error = Some(format!("{}: timed out fetching torrent metadata", r.title)),
+        }
+    }
+    Ok((grabbed, error))
+}
+
 async fn mark_removed(db: &SqlitePool, info_hash: &str) -> Result<()> {
     sqlx::query("UPDATE downloads SET state = 'removed' WHERE info_hash = ?").bind(info_hash).execute(db).await?;
     Ok(())
@@ -938,28 +1062,10 @@ async fn run_follow_checks(db: &SqlitePool, http: &http::Http, torrents: &Torren
         if resp.results.is_empty() && !resp.errors.is_empty() {
             report.error = Some(resp.errors.iter().map(|e| e.message.clone()).collect::<Vec<_>>().join("; "));
         }
-        for grab in automation::pick_grabs(&target, &resp.results, &have, &profile) {
-            let r = &grab.result;
-            let Some(link) = r.magnet.as_deref().or(r.torrent_url.as_deref()) else { continue };
-            // Metadata for a magnet can take a while; don't let one dead torrent stall the rest.
-            let added = tokio::time::timeout(Duration::from_secs(120), record_download(db, torrents, Some(media_id), &r.title, link)).await;
-            match added {
-                Ok(Ok(info)) => {
-                    for ep in &grab.episodes {
-                        sqlx::query("INSERT OR IGNORE INTO grabs (media_id, episode, info_hash, release_name) VALUES (?, ?, ?, ?)")
-                            .bind(media_id)
-                            .bind(ep)
-                            .bind(&info.info_hash)
-                            .bind(&r.title)
-                            .execute(db)
-                            .await?;
-                    }
-                    report.grabbed.push(r.title.clone());
-                }
-                Ok(Err(e)) => report.error = Some(format!("{}: {e:#}", r.title)),
-                Err(_) => report.error = Some(format!("{}: timed out fetching torrent metadata", r.title)),
-            }
-        }
+        let grabs = automation::pick_grabs(&target, &resp.results, &have, &profile);
+        let (grabbed, error) = start_grabs(db, torrents, media_id, &grabs).await?;
+        report.grabbed = grabbed;
+        report.error = error.or(report.error);
         sqlx::query("UPDATE media SET last_checked = datetime('now') WHERE id = ?").bind(media_id).execute(db).await?;
         reports.push(report);
     }

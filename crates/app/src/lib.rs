@@ -1,5 +1,5 @@
 
-use sea_core::automation::FollowReport;
+use sea_core::automation::{FollowReport, LaterReport};
 use sea_core::indexers::{Scope, SearchResponse, TorznabIndexer};
 use sea_core::library::{ImportResult, MediaDetail, MediaSummary, ScanReport};
 use sea_core::metadata::{MediaKind, MediaMeta, MetaSource};
@@ -101,6 +101,16 @@ async fn move_to_later(core: State<'_, Core>, info_hash: String) -> CmdResult<i6
 #[tauri::command]
 async fn download_saved(core: State<'_, Core>, saved_id: i64) -> CmdResult<DownloadInfo> {
     core.download_saved(saved_id).await.map_err(err)
+}
+
+#[tauri::command]
+async fn grab_for_later(core: State<'_, Core>, media_id: i64) -> CmdResult<LaterReport> {
+    core.grab_for_later(media_id).await.map_err(err)
+}
+
+#[tauri::command]
+async fn download_for(core: State<'_, Core>, media_id: i64, release_name: String, link: String) -> CmdResult<DownloadInfo> {
+    core.download_for(media_id, &release_name, &link).await.map_err(err)
 }
 
 #[tauri::command]
@@ -449,6 +459,8 @@ pub fn run() {
             save_for_later,
             move_to_later,
             download_saved,
+            grab_for_later,
+            download_for,
             remove_saved,
             set_watch_later,
         ])

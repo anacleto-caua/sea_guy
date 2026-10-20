@@ -236,6 +236,9 @@ export const api = {
       scope,
     }),
   downloadSaved: (savedId: number) => invoke<DownloadInfo>("download_saved", { savedId }),
+  grabForLater: (mediaId: number) => invoke<LaterReport>("grab_for_later", { mediaId }),
+  downloadFor: (mediaId: number, releaseName: string, link: string) =>
+    invoke<DownloadInfo>("download_for", { mediaId, releaseName, link }),
   removeSaved: (savedId: number) => invoke<void>("remove_saved", { savedId }),
   setWatchLater: (mediaId: number, on: boolean) => invoke<void>("set_watch_later", { mediaId, on }),
   engineStatus: () => invoke<EngineStatus>("engine_status"),
@@ -289,6 +292,13 @@ export interface SubtitleHit {
   machine_translated: boolean;
   trusted: boolean;
   hash_match: boolean;
+}
+
+export interface LaterReport {
+  grabbed: string[];
+  /** Close results that weren't safe to start automatically. */
+  candidates: SearchResult[];
+  error: string | null;
 }
 
 export interface FollowReport {

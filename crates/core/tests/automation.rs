@@ -1,6 +1,8 @@
 use std::collections::HashSet;
 
-use sea_core::automation::{pick_grabs, release_matches, title_season, FollowTarget};
+use sea_core::automation::{
+    is_finished, movie_matches, near_misses, pick_grabs, pick_movie, release_matches, title_season, FollowTarget,
+};
 use sea_core::indexers::{rank, IndexerId, SearchResult};
 use sea_core::parser::parse;
 use sea_core::scoring::Profile;
@@ -29,6 +31,57 @@ fn s2() -> FollowTarget {
         total_episodes: Some(12),
         finished: false,
     }
+}
+
+#[test]
+fn movie_needs_title_and_year() {
+    let titles = vec!["Glass Harbor".to_string()];
+    let ok = |name: &str| movie_matches(&titles, Some(2019), &parse(name));
+    assert!(ok("Glass.Harbor.2019.1080p.WEB-DL.x264-GRP"));
+    assert!(ok("Glass Harbor (2020) [1080p] [YTS]"));
+    // Sequel / remake years, no year at all, episodes, collections.
+    assert!(!ok("Glass.Harbor.2024.1080p.WEB-DL.x264-GRP"));
+    assert!(!ok("Glass.Harbor.1080p.WEB-DL.x264-GRP"));
+    assert!(!ok("Glass.Harbor.S01E02.2019.1080p.WEB-DL"));
+    assert!(!ok("Glass Harbors 2019 1080p BluRay"));
+    // An entry without a year only checks the title.
+    assert!(movie_matches(&titles, None, &parse("Glass.Harbor.1080p.WEB-DL.x264-GRP")));
+}
+
+#[test]
+fn picks_the_best_ranked_movie_with_seeders() {
+    let titles = vec!["Glass Harbor".to_string()];
+    let profile = Profile { min_seeders: 2, ..Profile::default() };
+    let results = rank(
+        vec![
+            result("Glass.Harbor.2019.2160p.WEB-DL.x265-GRP", 0),
+            result("Glass.Harbor.2019.1080p.WEB-DL.x264-GRP", 40),
+            result("Glass.Harbor.2019.720p.WEB-DL.x264-GRP", 90),
+            result("Glass Harbors 2019 1080p BluRay", 300),
+        ],
+        &profile,
+    );
+    let g = pick_movie(&titles, Some(2019), &results, &profile).unwrap();
+    assert_eq!(g.result.title, "Glass.Harbor.2019.1080p.WEB-DL.x264-GRP");
+    assert!(g.episodes.is_empty());
+    assert!(pick_movie(&titles, Some(2001), &results, &profile).is_none());
+    // Near misses keep loosely similar titles and drop unrelated ones.
+    let mut all = results.clone();
+    all.push(result("Completely Different Film 2019 1080p", 50));
+    let near = near_misses(&titles, &all, 8);
+    assert!(near.iter().any(|r| r.title.starts_with("Glass Harbors")));
+    assert!(!near.iter().any(|r| r.title.starts_with("Completely")));
+}
+
+#[test]
+fn finished_statuses() {
+    for s in ["FINISHED", "Ended", "Canceled"] {
+        assert!(is_finished(Some(s)), "{s}");
+    }
+    for s in ["RELEASING", "Returning Series", "In Production"] {
+        assert!(!is_finished(Some(s)), "{s}");
+    }
+    assert!(!is_finished(None));
 }
 
 #[test]
@@ -133,6 +186,34 @@ async fn live_dry_run() {
     eprintln!("{} results, would grab {}:", resp.results.len(), grabs.len());
     for g in &grabs {
         eprintln!("  {:?}  {}", g.episodes, g.result.title);
+    }
+    core.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Real search, no downloads: what "Find & download" would start for a movie.
+/// `SEA_MOVIE="Blade Runner|1982" cargo test -p sea_core --test automation live_movie -- --ignored --nocapture`
+#[tokio::test]
+#[ignore]
+async fn live_movie_dry_run() {
+    let Ok(spec) = std::env::var("SEA_MOVIE") else { return };
+    let (title, year) = spec.split_once('|').map_or((spec.as_str(), None), |(t, y)| (t, y.parse().ok()));
+    let dir = std::env::temp_dir().join(format!("sea_movie_live_{}", std::process::id()));
+    let core = sea_core::Core::start(sea_core::paths::AppPaths::at(&dir)).await.unwrap();
+    let profile = Profile::default();
+    let resp = sea_core::indexers::search(
+        &core.http,
+        title,
+        &profile,
+        sea_core::indexers::Scope::Movies,
+        sea_core::indexers::Sources::BUILTIN,
+    )
+    .await;
+    let titles = vec![title.to_string()];
+    let pick = pick_movie(&titles, year, &resp.results, &profile);
+    eprintln!("{} results; would start: {:?}", resp.results.len(), pick.map(|g| g.result.title));
+    for r in near_misses(&titles, &resp.results, 5) {
+        eprintln!("  near: {}  ({:?} {:?})", r.title, r.release.title, r.release.year);
     }
     core.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
