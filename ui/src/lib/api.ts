@@ -208,6 +208,37 @@ export interface AppInfo {
   portable: boolean;
 }
 
+/** The parts of a search result Watch later keeps (sea_core::watchlist::SaveRequest). */
+function saveRequest(r: SearchResult) {
+  return {
+    title: r.title,
+    magnet: r.magnet,
+    torrent_url: r.torrent_url,
+    size_bytes: r.size_bytes,
+    seeders: r.seeders,
+    indexer_name: r.indexer_name,
+  };
+}
+
+/** A title found in Search (sea_core::TitleHit). */
+export interface TitleHit extends MediaMeta {
+  /** Its library entry, if there is one already. */
+  media_id: number | null;
+  /** The Library shows that entry (it may exist but be hidden). */
+  listed: boolean;
+  followed: boolean;
+  watchlist: boolean;
+}
+
+/** Torrents for a picked title (sea_core::TitleReleases). */
+export interface TitleReleases {
+  media_id: number | null;
+  /** Results that look like the title, best first. */
+  matches: SearchResult[];
+  others: SearchResult[];
+  errors: { indexer: string; message: string }[];
+}
+
 export const api = {
   appInfo: () => invoke<AppInfo>("app_info"),
   getSettings: () => invoke<Settings>("get_settings"),
@@ -223,17 +254,10 @@ export const api = {
   resumeAll: () => invoke<number>("resume_all"),
   retryImport: (infoHash: string) => invoke<void>("retry_import", { infoHash }),
   saveForLater: (r: SearchResult, scope: Scope) =>
-    invoke<number>("save_for_later", {
-      release: {
-        title: r.title,
-        magnet: r.magnet,
-        torrent_url: r.torrent_url,
-        size_bytes: r.size_bytes,
-        seeders: r.seeders,
-        indexer_name: r.indexer_name,
-      },
-      scope,
-    }),
+    invoke<number>("save_for_later", { release: saveRequest(r), scope }),
+  findTitles: (query: string, scope: Scope) => invoke<TitleHit[]>("find_titles", { query, scope }),
+  titleReleases: (meta: MediaMeta) => invoke<TitleReleases>("title_releases", { meta }),
+  saveFor: (mediaId: number, r: SearchResult) => invoke<void>("save_for", { mediaId, release: saveRequest(r) }),
   downloadSaved: (savedId: number) => invoke<DownloadInfo>("download_saved", { savedId }),
   grabForLater: (mediaId: number) => invoke<LaterReport>("grab_for_later", { mediaId }),
   downloadFor: (mediaId: number, releaseName: string, link: string) =>

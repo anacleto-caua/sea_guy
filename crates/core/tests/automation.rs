@@ -1,9 +1,11 @@
 use std::collections::HashSet;
 
 use sea_core::automation::{
-    is_finished, movie_matches, near_misses, pick_grabs, pick_movie, release_matches, title_season, FollowTarget,
+    is_finished, movie_matches, near_misses, pick_grabs, pick_movie, release_fits, release_matches, title_season,
+    FollowTarget,
 };
 use sea_core::indexers::{rank, IndexerId, SearchResult};
+use sea_core::metadata::MediaKind;
 use sea_core::parser::parse;
 use sea_core::scoring::Profile;
 
@@ -214,6 +216,55 @@ async fn live_movie_dry_run() {
     eprintln!("{} results; would start: {:?}", resp.results.len(), pick.map(|g| g.result.title));
     for r in near_misses(&titles, &resp.results, 5) {
         eprintln!("  near: {}  ({:?} {:?})", r.title, r.release.title, r.release.year);
+    }
+    core.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn search_keeps_releases_that_look_like_the_picked_title() {
+    let show = vec!["Kaze no Machi 2nd Season".to_string(), "Town of Wind Season 2".to_string()];
+    let anime = |name: &str| release_fits(&show, MediaKind::Anime, true, Some(2024), &parse(name));
+    assert!(anime("[Grp] Kaze no Machi S2 - 03 [1080p]"));
+    assert!(anime("[Grp] Town of Wind S02 [Batch]"));
+    assert!(!anime("[Grp] Kaze no Machi - 03 [1080p]"), "season 1 of a per-season entry");
+    assert!(!anime("[Grp] Some Other Show - 03"));
+
+    // Cinemeta/TMDB series cover every season.
+    let tv = vec!["Glass Harbor".to_string()];
+    assert!(release_fits(&tv, MediaKind::Series, false, Some(2019), &parse("Glass.Harbor.S03E02.1080p.WEB-DL-GRP")));
+
+    let movie = vec!["Glass Harbor".to_string()];
+    let film = |name: &str| release_fits(&movie, MediaKind::Movie, false, Some(2019), &parse(name));
+    assert!(film("Glass.Harbor.2019.1080p.BluRay.x264-GRP"));
+    assert!(film("Glass Harbor 1080p WEBRip"), "no year in the name is fine when picking by hand");
+    assert!(!film("Glass.Harbor.1987.1080p.BluRay-GRP"), "another film of the same name");
+    assert!(!film("Glass.Harbor.S01E01.1080p"));
+}
+
+/// Match-first Search, live: titles from the catalogs, then releases for the
+/// first one. Searches only.
+/// `SEA_TITLE="frieren" SEA_SCOPE=anime cargo test -p sea_core --test automation live_title_search -- --ignored --nocapture`
+#[tokio::test]
+#[ignore]
+async fn live_title_search() {
+    let Ok(query) = std::env::var("SEA_TITLE") else { return };
+    let dir = std::env::temp_dir().join(format!("sea_title_live_{}", std::process::id()));
+    let core = sea_core::Core::start(sea_core::paths::AppPaths::at(&dir)).await.unwrap();
+    // SEA_SCOPE: anime | tv | movies | all (default).
+    let scope = std::env::var("SEA_SCOPE").ok().and_then(|s| serde_json::from_value(serde_json::Value::String(s)).ok());
+    let hits = core.find_titles(&query, scope.unwrap_or(sea_core::indexers::Scope::All)).await.unwrap();
+    for h in hits.iter().take(5) {
+        eprintln!("{:?} {} ({:?}) {:?}", h.meta.source, h.meta.title, h.meta.year, h.meta.kind);
+    }
+    let first = &hits.first().expect("a title").meta;
+    let r = core.title_releases(first).await.unwrap();
+    eprintln!("{} matches, {} others, errors {:?}", r.matches.len(), r.others.len(), r.errors);
+    for x in r.matches.iter().take(8) {
+        eprintln!("  + {} (▲{:?})", x.title, x.seeders);
+    }
+    for x in r.others.iter().take(5) {
+        eprintln!("  - {}", x.title);
     }
     core.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);

@@ -49,6 +49,7 @@ crates/core (sea_core)   no Tauri dependency; reusable on Android/CLI/tests
   lib.rs        Core: owns db, http, torrents, player; start/shutdown; background
                 loops (importer every 15s + quiet library rescan every 10 min, follower
                 every N min, stats every 5s); play/download/follow/watch-later APIs;
+                find_titles / title_releases (match-first Search);
                 DownloadView = DownloadInfo + lifetime totals + import status
   settings.rs   Settings (JSON in `settings` table, #[serde(default)] so new fields are safe)
   db.rs + migrations/   SQLite via sqlx, embedded migrations (0001 init, 0002 library, 0003 automation,
@@ -67,7 +68,8 @@ crates/core (sea_core)   no Tauri dependency; reusable on Android/CLI/tests
   watchlist.rs  Watch later: saved_releases attached to a media row (media.watchlist = 1);
                 unlist_if_watched takes finished entries off (movie watched, or every
                 announced episode; unknown count never)
-  automation.rs follow rules: release_matches, pick_grabs
+  automation.rs follow rules: release_matches, pick_grabs; release_fits (looser, for
+                the Search page's "looks like this title" split)
   player.rs     mpv child process + JSON IPC (named pipe / unix socket); pick_subs chooses
                 dialogue over Signs & Songs and layers the latter as secondary-sid
   probe.rs      MKV/MP4 track headers + sidecar names -> subtitle/audio languages (no ffprobe)
@@ -78,13 +80,15 @@ crates/app      Tauri shell: lib.rs = commands + run(); main.rs = desktop launch
   gen/android   generated Android project, committed; custom Kotlin in
                 java/dev/anacleto/seaguy: PlayerPlugin (FileProvider + ACTION_VIEW),
                 BackgroundPlugin + DownloadService (foreground service)
-ui/src          App.svelte (tabs), routes/{Search,Library,Downloads,Settings}, lib/ components,
+ui/src          App.svelte (tabs), routes/{Search,Library,Downloads,Settings}, lib/ components
+                (RawSearch = torrents-by-name fallback, ReleaseRow = one result),
                 lib/api.ts mirrors Rust types (snake_case)
 ```
 
 ### Data flow
 
-Search → `indexers::search(http, query, profile, scope, sources)` → Download (or ☆ Later → `watchlist::save`, downloaded later via `download_saved`) → `record_download` (row in `downloads`, optional `media_id`) → librqbit → importer sees Seeding → `library::import_finished` (reads `DownloadInfo.content_path`; uses `downloads.media_id` if set, else matches by title) → hardlinks + `episodes` rows → Play → `play_request` → mpv (desktop) or `PlayerPlugin.openVideo` (Android) → progress written back to `episodes`.
+Search (match first) → `Core::find_titles` (AniList / Cinemeta / TMDB) → pick → `Core::title_releases` (searches the title, splits matches/others with `release_fits`) → Download (`add_media` then `download_for`, so `downloads.media_id` is set) or ☆ Later (`save_for`).
+Fallback, "Torrents by name": `indexers::search(http, query, profile, scope, sources)` → Download (or ☆ Later → `watchlist::save`, downloaded later via `download_saved`) → `record_download` (row in `downloads`, optional `media_id`) → librqbit → importer sees Seeding → `library::import_finished` (reads `DownloadInfo.content_path`; uses `downloads.media_id` if set, else matches by title) → hardlinks + `episodes` rows → Play → `play_request` → mpv (desktop) or `PlayerPlugin.openVideo` (Android) → progress written back to `episodes`.
 
 ## Conventions
 

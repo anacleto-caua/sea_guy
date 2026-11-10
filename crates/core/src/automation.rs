@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashSet};
 use serde::Serialize;
 
 use crate::indexers::SearchResult;
-use crate::metadata::{normalize, similarity, strip_season_words, MATCH_THRESHOLD};
+use crate::metadata::{normalize, similarity, strip_season_words, MediaKind, MATCH_THRESHOLD};
 use crate::parser::{Episodes, Release};
 use crate::scoring::Profile;
 
@@ -130,6 +130,25 @@ pub fn pick_movie(titles: &[String], year: Option<u32>, results: &[SearchResult]
         .iter()
         .find(|r| r.seeders.unwrap_or(0) >= profile.min_seeders && movie_matches(titles, year, &r.release))
         .map(|r| Grab { result: r.clone(), episodes: Vec::new() })
+}
+
+/// Is this release the title picked in Search? Looser than the auto-grab
+/// checks since a person picks from the list: the manual-match title bar,
+/// for a movie no episode markers and a year within one (when both have
+/// one), and for a per-season entry (AniList) the right season.
+pub fn release_fits(titles: &[String], kind: MediaKind, per_season: bool, year: Option<u32>, rel: &Release) -> bool {
+    if title_similarity(titles, &rel.title) < MATCH_THRESHOLD {
+        return false;
+    }
+    if kind == MediaKind::Movie {
+        let year_ok = match (year, rel.year) {
+            (Some(y), Some(r)) => r.abs_diff(y) <= 1,
+            _ => true,
+        };
+        return year_ok && rel.episodes.is_none() && rel.season.is_none();
+    }
+    let season = titles.iter().find_map(|t| title_season(t)).unwrap_or(1);
+    !per_season || rel.season.unwrap_or(1) == season
 }
 
 /// Results that look like the entry by the manual-match title bar, for

@@ -482,6 +482,12 @@ async fn write_fields(db: &SqlitePool, id: i64, m: &MediaMeta, manual: bool) -> 
     Ok(())
 }
 
+/// The row already holding this metadata, if any.
+pub async fn find_meta(db: &SqlitePool, m: &MediaMeta) -> Result<Option<i64>> {
+    let sql = format!("SELECT id FROM media WHERE {} = ?", id_column(m.source));
+    Ok(sqlx::query_scalar(&sql).bind(m.id).fetch_optional(db).await?)
+}
+
 /// Find-or-create the row for this metadata; sets `path` if the row has none.
 pub async fn upsert_meta(db: &SqlitePool, m: &MediaMeta, path: Option<&str>) -> Result<i64> {
     let sql = format!("SELECT id FROM media WHERE {} = ?", id_column(m.source));

@@ -7,7 +7,7 @@ use sea_core::player::{find_mpv, NowPlaying};
 use sea_core::subs::SubtitleHit;
 use sea_core::torrent::{DownloadInfo, EngineStatus, SessionInfo};
 use sea_core::watchlist::SaveRequest;
-use sea_core::{net, parser, paths::AppPaths, Core, DeletePlan, DownloadView, Settings};
+use sea_core::{net, parser, paths::AppPaths, Core, DeletePlan, DownloadView, Settings, TitleHit, TitleReleases};
 use serde::Serialize;
 use tauri::{Manager, RunEvent, State};
 
@@ -91,6 +91,23 @@ async fn retry_import(core: State<'_, Core>, info_hash: String) -> CmdResult<()>
 #[tauri::command]
 async fn save_for_later(core: State<'_, Core>, release: SaveRequest, scope: Option<Scope>) -> CmdResult<i64> {
     core.save_for_later(&release, scope.unwrap_or_default()).await.map_err(err)
+}
+
+/// Search step 1: titles matching the query, from metadata.
+#[tauri::command]
+async fn find_titles(core: State<'_, Core>, query: String, scope: Option<Scope>) -> CmdResult<Vec<TitleHit>> {
+    core.find_titles(&query, scope.unwrap_or_default()).await.map_err(err)
+}
+
+/// Search step 2: torrents for a picked title.
+#[tauri::command]
+async fn title_releases(core: State<'_, Core>, meta: MediaMeta) -> CmdResult<TitleReleases> {
+    core.title_releases(&meta).await.map_err(err)
+}
+
+#[tauri::command]
+async fn save_for(core: State<'_, Core>, media_id: i64, release: SaveRequest) -> CmdResult<()> {
+    core.save_for(media_id, &release).await.map_err(err)
 }
 
 #[tauri::command]
@@ -458,6 +475,9 @@ pub fn run() {
             resume_all,
             retry_import,
             save_for_later,
+            find_titles,
+            title_releases,
+            save_for,
             move_to_later,
             download_saved,
             grab_for_later,

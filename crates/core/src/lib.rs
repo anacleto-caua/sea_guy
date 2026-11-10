@@ -518,6 +518,105 @@ impl Core {
         Ok(indexers::search(&self.http, query, profile, scope, s.sources()).await)
     }
 
+    /// Search, step 1: what the query could be, from metadata. Anime from
+    /// AniList; TV and movies from TMDB with a key, Cinemeta without; All
+    /// asks every one and only fails if they all do.
+    pub async fn find_titles(&self, query: &str, scope: indexers::Scope) -> Result<Vec<TitleHit>> {
+        use indexers::Scope;
+        let key = self.settings().await?.tmdb_api_key.filter(|k| !k.trim().is_empty());
+        let other = |kind: MediaKind| {
+            let key = key.clone();
+            async move {
+                match key {
+                    Some(k) => tmdb::search(&self.http, &k, kind, query, None).await,
+                    None => cinemeta::search(&self.http, kind, query).await,
+                }
+            }
+        };
+        let (anime, tv, movies) = futures::join!(
+            async { if matches!(scope, Scope::Anime | Scope::All) { Some(anilist::search(&self.http, query).await) } else { None } },
+            async { if matches!(scope, Scope::Tv | Scope::All) { Some(other(MediaKind::Series).await) } else { None } },
+            async { if matches!(scope, Scope::Movies | Scope::All) { Some(other(MediaKind::Movie).await) } else { None } },
+        );
+        let mut lists = Vec::new();
+        let mut errors = Vec::new();
+        for r in [anime, tv, movies].into_iter().flatten() {
+            match r {
+                Ok(v) => lists.push(v.into_iter()),
+                Err(e) => errors.push(format!("{e:#}")),
+            }
+        }
+        // Several catalogs: interleave them, each in its own relevance order,
+        // so a movie query doesn't sit under a page of anime (or the reverse).
+        let mut metas = Vec::new();
+        while !lists.is_empty() {
+            lists.retain_mut(|l| l.next().map(|m| metas.push(m)).is_some());
+        }
+        if metas.is_empty() && !errors.is_empty() {
+            anyhow::bail!(errors.join("; "));
+        }
+        let mut hits = Vec::new();
+        for meta in metas {
+            let mut hit = TitleHit { media_id: library::find_meta(&self.db, &meta).await?, meta, listed: false, followed: false, watchlist: false };
+            if let Some(id) = hit.media_id {
+                (hit.followed, hit.watchlist) = sqlx::query_as("SELECT followed, watchlist FROM media WHERE id = ?")
+                    .bind(id)
+                    .fetch_one(&self.db)
+                    .await?;
+                hit.listed = library::is_listed(&self.db, id).await?;
+            }
+            hits.push(hit);
+        }
+        Ok(hits)
+    }
+
+    /// Search, step 2: torrents for a picked title. Searches its main title
+    /// (and one alternative title when that finds little) in the sources for
+    /// its kind; results that look like the title come first, the rest are
+    /// kept apart so nothing is lost when release names are odd.
+    pub async fn title_releases(&self, meta: &MediaMeta) -> Result<TitleReleases> {
+        use indexers::Scope;
+        let s = self.settings().await?;
+        let anilist = meta.source == MetaSource::Anilist;
+        let scope = match meta.kind {
+            _ if anilist => Scope::Anime,
+            MediaKind::Movie => Scope::Movies,
+            MediaKind::Series => Scope::Tv,
+            MediaKind::Anime => Scope::Anime,
+        };
+        let profile = if scope == Scope::Movies { &s.movie_profile } else { &s.profile };
+        let mut titles: Vec<String> = Vec::new();
+        for t in meta.all_titles() {
+            if !t.trim().is_empty() && !titles.iter().any(|x| metadata::normalize(x) == metadata::normalize(t)) {
+                titles.push(t.to_string());
+            }
+        }
+        let fits = |r: &indexers::SearchResult| {
+            automation::release_fits(&titles, meta.kind, anilist, meta.year, &r.release)
+        };
+
+        let mut out = TitleReleases { media_id: library::find_meta(&self.db, meta).await?, ..Default::default() };
+        let mut seen = std::collections::HashSet::new();
+        let mut all = Vec::new();
+        for query in titles.iter().take(2) {
+            if all.iter().filter(|r| fits(r)).count() >= 5 {
+                break;
+            }
+            let resp = indexers::search(&self.http, query, profile, scope, s.sources()).await;
+            out.errors.extend(resp.errors);
+            all.extend(resp.results.into_iter().filter(|r| seen.insert(r.info_hash.clone().unwrap_or_else(|| r.title.clone()))));
+        }
+        all.sort_by(|a, b| b.score.cmp(&a.score).then(b.seeders.cmp(&a.seeders)));
+        (out.matches, out.others) = all.into_iter().partition(|r| fits(r));
+        Ok(out)
+    }
+
+    /// Save a release to Watch later under a known library entry.
+    pub async fn save_for(&self, media_id: i64, req: &watchlist::SaveRequest) -> Result<()> {
+        let _guard = self.library_lock.lock().await;
+        watchlist::attach(&self.db, media_id, req).await
+    }
+
     /// Check a Torznab indexer's URL and key.
     pub async fn test_torznab(&self, ix: &indexers::TorznabIndexer) -> Result<()> {
         indexers::torznab::test(&self.http, ix).await
@@ -914,6 +1013,30 @@ pub struct DeletePlan {
     /// The Library still shows the entry afterwards (followed, on Watch
     /// later, or files left). Otherwise it's hidden; its history is kept.
     pub listed: bool,
+}
+
+/// A title found in Search, and whether it's already a library entry.
+#[derive(Debug, Clone, Serialize)]
+pub struct TitleHit {
+    #[serde(flatten)]
+    pub meta: MediaMeta,
+    pub media_id: Option<i64>,
+    /// The Library shows that entry (it may exist but be hidden).
+    pub listed: bool,
+    pub followed: bool,
+    pub watchlist: bool,
+}
+
+/// Torrents for a title picked in Search.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct TitleReleases {
+    /// The library entry for this title, if there is one already.
+    pub media_id: Option<i64>,
+    /// Results that look like the title, best first.
+    pub matches: Vec<indexers::SearchResult>,
+    /// Everything else the search returned.
+    pub others: Vec<indexers::SearchResult>,
+    pub errors: Vec<indexers::IndexerError>,
 }
 
 /// A torrent as the Downloads page shows it.
