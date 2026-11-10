@@ -25,8 +25,6 @@ pub struct Settings {
     /// KiB/s, 0 = unlimited.
     pub download_limit: u32,
     pub upload_limit: u32,
-    /// Stop seeding a torrent once it reaches this ratio. None = seed while open.
-    pub seed_ratio: Option<f32>,
     /// Keep running in the tray while downloads are active instead of exiting on close.
     pub keep_in_tray: bool,
     pub tmdb_api_key: Option<String>,
@@ -73,7 +71,6 @@ impl Default for Settings {
             bind_interface: None,
             download_limit: 0,
             upload_limit: 0,
-            seed_ratio: Some(1.0),
             keep_in_tray: false,
             tmdb_api_key: None,
             profile: Profile::default(),

@@ -157,8 +157,8 @@ impl Core {
     }
 
     /// librqbit's transfer counters reset whenever a torrent (re)starts, so
-    /// lifetime totals are accumulated here. The seed ratio is enforced on
-    /// those totals too.
+    /// lifetime totals are accumulated here. Finished torrents seed for as
+    /// long as the app is open; nothing stops them at a ratio.
     fn spawn_stats(&self) {
         const EVERY: Duration = Duration::from_secs(5);
         let (db, torrents, token) = (self.db.clone(), self.torrents.clone(), self.shutdown.clone());
@@ -173,7 +173,6 @@ impl Core {
                 if torrents.take_reset().await {
                     tokio::spawn(readd_unfinished(db.clone(), torrents.clone(), token.clone()));
                 }
-                let ratio_limit = Settings::load(&db).await.ok().and_then(|s| s.seed_ratio);
                 for d in torrents.list().await {
                     if d.state == DownloadState::Blocked {
                         continue; // last known numbers, not live ones
@@ -184,29 +183,18 @@ impl Core {
                     let down = if d.fetched_bytes >= down0 { d.fetched_bytes - down0 } else { d.fetched_bytes };
                     seen.insert(d.info_hash.clone(), (d.uploaded_bytes, d.fetched_bytes));
                     let active = matches!(d.state, DownloadState::Downloading | DownloadState::Seeding);
-                    let res = sqlx::query_scalar::<_, i64>(
+                    let res = sqlx::query(
                         "UPDATE downloads SET uploaded_total = uploaded_total + ?, downloaded_total = downloaded_total + ?,
-                         active_secs = active_secs + ? WHERE info_hash = ? RETURNING uploaded_total",
+                         active_secs = active_secs + ? WHERE info_hash = ?",
                     )
                     .bind(up as i64)
                     .bind(down as i64)
                     .bind(if active { EVERY.as_secs() as i64 } else { 0 })
                     .bind(&d.info_hash)
-                    .fetch_optional(&db)
+                    .execute(&db)
                     .await;
-                    let uploaded_total = match res {
-                        Ok(v) => v.unwrap_or(d.uploaded_bytes as i64) as f64,
-                        Err(e) => {
-                            tracing::warn!("saving torrent stats: {e}");
-                            continue;
-                        }
-                    };
-                    if let Some(limit) = ratio_limit {
-                        let reached = d.total_bytes > 0 && uploaded_total / d.total_bytes as f64 >= f64::from(limit);
-                        if d.state == DownloadState::Seeding && reached {
-                            tracing::info!("seed ratio reached, pausing {}", d.name);
-                            let _ = torrents.pause(&d.info_hash).await;
-                        }
+                    if let Err(e) = res {
+                        tracing::warn!("saving torrent stats: {e}");
                     }
                 }
             }

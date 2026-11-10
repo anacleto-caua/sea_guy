@@ -12,7 +12,7 @@ One desktop app (Windows, Linux; Android build available) that finds, downloads,
 | **Search** | Anime: nyaa (RSS) + AnimeTosho. Movies/TV: YTS, The Pirate Bay, Knaben (meta-search), BitSearch, Torrents-CSV. Plus any Torznab indexer (Jackett, Prowlarr, ...). Results from all sources are merged by info hash and ranked by your preferences. Searches stay put when you switch tabs. |
 | **Watch later** | **☆ Later** on a search result saves it to the Library (matched to its show/movie) without downloading. Download it from the show page whenever you want, or follow the show. |
 | **Release parsing** | Reads names like `[Group] Show - 05v2 (1080p) [ABCD1234].mkv` or `Show.S01E03.1080p.WEB-DL.x264-GRP`: title, season, episode(s), group, resolution, source, codecs, audio, dual-audio, batch. |
-| **Downloads** | Built-in torrent engine (librqbit). Pause/resume/remove, **Stop all**, speed limits, stop seeding at a ratio, resumes after restart. Per torrent: total uploaded and ratio across sessions, active time, peers, import status (with retry). Engine uptime and session totals at the top. UPnP port forwarding so seeding works behind a router. |
+| **Downloads** | Built-in torrent engine (librqbit). Pause/resume/remove, **Stop all**, speed limits, resumes after restart. Finished torrents keep seeding while the app is open. Per torrent: total uploaded and ratio across sessions, active time, peers, import status (with retry). Engine uptime and session totals at the top. UPnP port forwarding so seeding works behind a router. |
 | **VPN kill switch** | Pick your VPN adapter in Settings: torrents won't start without it, and stop within 2 seconds if it drops. They restart when it's back. |
 | **Library** | Opens on startup and refreshes itself: finished downloads and folders you drop in are picked up automatically (rescan every 10 min). Matched to AniList (anime) and IMDb via Cinemeta (movies/TV), both without keys, or TMDB if you add a key. Posters, descriptions, episode lists, specials/recaps/bonus files as "extras", "Fix match" when a guess is wrong. |
 | **Import** | Finished downloads are hardlinked into `Anime/<Title (Year)>/Season 01/<Title> - S01E03 [group].mkv` or `Movies/<Title (Year)>/`, subtitles and audio tracks included. The torrent keeps seeding from `Downloads/`; no extra disk space used. |
@@ -47,7 +47,7 @@ One desktop app (Windows, Linux; Android build available) that finds, downloads,
 | Library folder | Downloads go to `<library>/Downloads`, imports to `Anime/`, `Movies/` and `TV/`. |
 | Audio / subtitle languages | ISO 639-2 codes in order of preference, passed to mpv. Each show can override them. |
 | VPN kill switch | Adapter that must be up for torrents to run. Off = any network. |
-| Speed limits, seed ratio | KiB/s (0 = unlimited); seeding pauses at the ratio (counted across sessions). |
+| Speed limits | KiB/s (0 = unlimited). |
 | UPnP | Opens the torrent port on your router so peers can reach you; without it you rarely upload. Skipped when a VPN adapter is set. |
 | Release preferences | Resolution, dual-audio, HEVC, preferred/blocked groups, minimum seeders. Separate movie profile with a size cap (15 GiB by default). |
 | Follow interval | Minutes between new-episode checks (0 = off). Only while the app is open. |

@@ -10,6 +10,7 @@ A single-process media app: search torrent indexers → download (librqbit) → 
 - **Nothing runs unless the app is open.** No services, autostart, daemons. Everything long-lived hangs off `Core` and stops in `Core::shutdown()`; background loops `select!` on the shutdown token. The only exception is Android's foreground service, which exists only while a download is active and whose button kills the process.
 - **User files are never moved or modified.** Scans index in place; imports hardlink (copy fallback) so torrents keep seeding.
 - **Be strict in automation.** A missed auto-grab is fine; a wrong one isn't.
+- **Seeding never stops on its own.** There's no seed ratio; finished torrents seed while the app is open.
 
 ## Environment gotchas (this machine)
 
@@ -100,7 +101,7 @@ Search → `indexers::search(http, query, profile, scope, sources)` → Download
 
 - `TorrentStatsState` has no `PartialEq` → use `matches!`.
 - librqbit's `output_folder()` for a multi-file torrent is already `<downloads>/<name>`; a single-file torrent's file is `<output_folder>/<file>`. Use `DownloadInfo.content_path`, never `path.join(name)` (that bug broke every import until 2026-10-09).
-- librqbit's `uploaded_bytes`/`fetched_bytes` reset whenever a torrent (re)starts; lifetime totals live in `downloads.uploaded_total` etc. (Core stats loop), and the seed ratio is enforced there.
+- librqbit's `uploaded_bytes`/`fetched_bytes` reset whenever a torrent (re)starts; lifetime totals live in `downloads.uploaded_total` etc. (Core stats loop).
 - Bash heredocs containing backticks or backslashes get mangled in this tool environment; write patch scripts to the scratchpad or use Edit.
 - librqbit refuses to start on an unreadable `session.json` (a kill mid-write leaves it empty). `torrent.rs` renames it to `session.json.broken-<time>` and Core re-adds downloads with `state != 'removed'` that aren't imported yet; removals must go through `Core::remove_download` so they get marked.
 - librqbit can't bind to a network device on Windows (`BindDeviceNotSupported`); the guard loop is the kill switch there.

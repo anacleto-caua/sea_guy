@@ -9,7 +9,6 @@ export interface Settings {
   bind_interface: string | null;
   download_limit: number;
   upload_limit: number;
-  seed_ratio: number | null;
   keep_in_tray: boolean;
   tmdb_api_key: string | null;
   profile: Profile;

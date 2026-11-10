@@ -214,10 +214,6 @@
         <input type="number" min="0" bind:value={s.upload_limit} />
       </label>
     </div>
-    <label>
-      <span>Stop seeding at ratio <small class="muted">empty = seed while app is open</small></span>
-      <input type="number" min="0" step="0.1" bind:value={s.seed_ratio} />
-    </label>
     <label class="check">
       <input type="checkbox" bind:checked={s.upnp} />
       <span>Open the torrent port on the router (UPnP) so peers can connect and seeding works · skipped while a VPN adapter is set</span>
