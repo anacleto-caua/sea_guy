@@ -64,7 +64,9 @@ crates/core (sea_core)   no Tauri dependency; reusable on Android/CLI/tests
                 (bigram Dice, accents folded) and best_match
   library.rs    discover/analyze folders, scan / scan_quiet, assign/upsert meta, import_finished;
                 extras = episodes with season 0 + label (recaps, OVAs, single-file compilations)
-  watchlist.rs  Watch later: saved_releases attached to a media row (media.watchlist = 1)
+  watchlist.rs  Watch later: saved_releases attached to a media row (media.watchlist = 1);
+                unlist_if_watched takes finished entries off (movie watched, or every
+                announced episode; unknown count never)
   automation.rs follow rules: release_matches, pick_grabs
   player.rs     mpv child process + JSON IPC (named pipe / unix socket); pick_subs chooses
                 dialogue over Signs & Songs and layers the latter as secondary-sid

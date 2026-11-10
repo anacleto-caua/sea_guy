@@ -69,6 +69,47 @@ async fn delete_then_unlist_hides_the_entry() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Finishing a Watch later entry takes it off the list; a show only once
+/// every announced episode is watched.
+#[tokio::test]
+async fn watched_entries_leave_watch_later() {
+    let dir = std::env::temp_dir().join(format!("sea_core_watched_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let core = Core::start(AppPaths::at(&dir)).await.unwrap();
+    let lib = core.settings().await.unwrap().library_dir;
+    let on_list = |id: i64| {
+        let db = core.db.clone();
+        async move { sqlx::query_scalar::<_, bool>("SELECT watchlist FROM media WHERE id = ?").bind(id).fetch_one(&db).await.unwrap() }
+    };
+
+    let movie = add_media(&core, "movie", "Film", false).await;
+    let m = add_episode(&core, movie, 1, 1, &lib.join("Film/Film.mkv")).await;
+    core.set_watch_later(movie, true).await.unwrap();
+    core.set_watched(m, true).await.unwrap();
+    assert!(!on_list(movie).await);
+    assert!(listed(&core, movie).await, "the file is still there");
+
+    let show = add_media(&core, "anime", "Show", false).await;
+    sqlx::query("UPDATE media SET total_episodes = 2 WHERE id = ?").bind(show).execute(&core.db).await.unwrap();
+    let e1 = add_episode(&core, show, 1, 1, &lib.join("Show/Show - 01.mkv")).await;
+    let e2 = add_episode(&core, show, 1, 2, &lib.join("Show/Show - 02.mkv")).await;
+    core.set_watch_later(show, true).await.unwrap();
+    core.set_watched(e1, true).await.unwrap();
+    assert!(on_list(show).await, "one of two watched");
+    core.set_watched(e2, true).await.unwrap();
+    assert!(!on_list(show).await);
+
+    // Episode count unknown: never taken off automatically.
+    let open = add_media(&core, "anime", "Airing", false).await;
+    let a1 = add_episode(&core, open, 1, 1, &lib.join("Airing/Airing - 01.mkv")).await;
+    core.set_watch_later(open, true).await.unwrap();
+    core.set_watched(a1, true).await.unwrap();
+    assert!(on_list(open).await);
+
+    core.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test]
 async fn delete_episodes_and_entries() {
     let dir = std::env::temp_dir().join(format!("sea_core_delete_{}", std::process::id()));

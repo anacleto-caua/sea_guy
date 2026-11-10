@@ -400,6 +400,10 @@ impl Core {
                 };
                 if let Err(e) = res {
                     tracing::warn!("saving playback progress: {e}");
+                } else if matches!(ev, player::PlayerEvent::Ended { watched: true, .. }) {
+                    if let Err(e) = watchlist::unlist_if_watched(&db, episode_id).await {
+                        tracing::warn!("updating Watch later: {e:#}");
+                    }
                 }
             }
         });
@@ -422,6 +426,9 @@ impl Core {
             .bind(episode_id)
             .execute(&self.db)
             .await?;
+        if watched {
+            watchlist::unlist_if_watched(&self.db, episode_id).await?;
+        }
         Ok(())
     }
 

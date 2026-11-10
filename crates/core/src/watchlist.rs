@@ -133,6 +133,30 @@ pub async fn unlist(db: &SqlitePool, media_id: i64) -> Result<()> {
     Ok(())
 }
 
+/// After an episode is marked watched: a Watch later entry that's now fully
+/// watched leaves the list. A movie counts once watched; a show only when
+/// every announced episode is, so one with an unknown count stays put.
+/// Returns whether it was taken off.
+pub async fn unlist_if_watched(db: &SqlitePool, episode_id: i64) -> Result<bool> {
+    let row: Option<(i64, String, Option<i64>, bool)> = sqlx::query_as(
+        "SELECT m.id, m.kind, m.total_episodes, m.watchlist FROM episodes e JOIN media m ON m.id = e.media_id WHERE e.id = ?",
+    )
+    .bind(episode_id)
+    .fetch_optional(db)
+    .await?;
+    let Some((media_id, kind, total, true)) = row else { return Ok(false) };
+    let watched: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM episodes WHERE media_id = ? AND season IS NOT 0 AND watched = 1")
+            .bind(media_id)
+            .fetch_one(db)
+            .await?;
+    let done = if kind == "movie" { watched > 0 } else { total.is_some_and(|t| t > 0 && watched >= t) };
+    if done {
+        unlist(db, media_id).await?;
+    }
+    Ok(done)
+}
+
 /// Put an existing library entry on the list (no release attached).
 pub async fn list_media(db: &SqlitePool, media_id: i64) -> Result<()> {
     sqlx::query("UPDATE media SET watchlist = 1 WHERE id = ?").bind(media_id).execute(db).await?;
