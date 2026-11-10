@@ -22,12 +22,19 @@
   let plan = $state<DeletePlan | null>(null);
   let error = $state("");
   let busy = $state(false);
+  // Whole entries: put it on Watch later (or keep it there) while deleting. Off unless it's already on the list.
+  let later = $state(false);
 
   const call = (dryRun: boolean) =>
-    episodeId != null ? api.deleteEpisode(episodeId, dryRun) : api.deleteMedia(mediaId, dryRun);
+    episodeId != null
+      ? api.deleteEpisode(episodeId, dryRun)
+      : api.deleteMedia(mediaId, dryRun, dryRun ? null : later);
 
   untrack(() => call(true))
-    .then((p) => (plan = p))
+    .then((p) => {
+      plan = p;
+      later = p.watchlist;
+    })
     .catch((e) => (error = String(e)));
 
   async function confirm() {
@@ -71,10 +78,14 @@
         <ul>{#each plan.skipped as f}<li title={f}>{f}</li>{/each}</ul>
       {/if}
       {#if episodeId == null}
+        <label class="check">
+          <input type="checkbox" bind:checked={later} />
+          <span>{plan.watchlist ? "Keep it on Watch later" : "Add it to Watch later"}</span>
+        </label>
         <p class="muted">
           {plan.followed
             ? "It stays in the Library because you follow it."
-            : plan.watchlist
+            : later
               ? "It stays in the Library under Watch later."
               : "It leaves the Library. Its watch history is kept, so it comes back as it was if you get it again."}
         </p>
@@ -89,4 +100,5 @@
   li { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .warn { color: #e0b252; }
   .error { color: var(--danger); }
+  .check { display: flex; gap: 8px; align-items: center; margin: 10px 0 6px; cursor: pointer; }
 </style>

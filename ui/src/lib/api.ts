@@ -246,7 +246,9 @@ export const api = {
   moveToLater: (infoHash: string) => invoke<number>("move_to_later", { infoHash }),
   removeDownload: (infoHash: string, deleteFiles: boolean) =>
     invoke<void>("remove_download", { infoHash, deleteFiles }),
-  deleteMedia: (mediaId: number, dryRun: boolean) => invoke<DeletePlan>("delete_media", { mediaId, dryRun }),
+  /** `later`: put the entry on (true) / take it off (false) Watch later as it's deleted; null leaves it. */
+  deleteMedia: (mediaId: number, dryRun: boolean, later: boolean | null = null) =>
+    invoke<DeletePlan>("delete_media", { mediaId, dryRun, later }),
   deleteEpisode: (episodeId: number, dryRun: boolean) => invoke<DeletePlan>("delete_episode", { episodeId, dryRun }),
   listInterfaces: () => invoke<NetInterface[]>("list_interfaces"),
   openPath: (path: string) => invoke<void>("open_path", { path }),

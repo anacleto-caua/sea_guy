@@ -726,11 +726,12 @@ impl Core {
 
     /// Delete everything of a library entry: its files, their subtitle/audio
     /// sidecars, and the torrents they came from (with the downloaded files).
-    /// The entry and its watch history are kept; not followed and not on
-    /// Watch later, it's hidden from the Library. `dry_run`
+    /// The entry and its watch history are kept; `later` puts it on (or takes
+    /// it off) Watch later at the same time, None leaves that as it is. Not
+    /// followed and not on the list, it's hidden from the Library. `dry_run`
     /// only reports what would go, for the confirmation dialog.
-    pub async fn delete_media(&self, media_id: i64, dry_run: bool) -> Result<DeletePlan> {
-        self.delete(media_id, None, dry_run).await
+    pub async fn delete_media(&self, media_id: i64, dry_run: bool, later: Option<bool>) -> Result<DeletePlan> {
+        self.delete(media_id, None, dry_run, later).await
     }
 
     /// Delete one episode's file and sidecars. Its torrent goes only when no
@@ -741,10 +742,10 @@ impl Core {
             .fetch_optional(&self.db)
             .await?
             .ok_or_else(|| anyhow::anyhow!("episode not found"))?;
-        self.delete(media_id, Some(episode_id), dry_run).await
+        self.delete(media_id, Some(episode_id), dry_run, None).await
     }
 
-    async fn delete(&self, media_id: i64, only: Option<i64>, dry_run: bool) -> Result<DeletePlan> {
+    async fn delete(&self, media_id: i64, only: Option<i64>, dry_run: bool, later: Option<bool>) -> Result<DeletePlan> {
         use std::path::{Path, PathBuf};
         let s = self.settings().await?;
         // Held throughout so the importer can't re-import halfway.
@@ -830,6 +831,11 @@ impl Core {
                     .execute(&self.db)
                     .await?;
             }
+        }
+        match later {
+            Some(true) => watchlist::list_media(&self.db, media_id).await?,
+            Some(false) => watchlist::unlist(&self.db, media_id).await?,
+            None => {}
         }
         plan.listed = library::is_listed(&self.db, media_id).await?;
         anyhow::ensure!(failed.is_empty(), "couldn't delete {}", failed.join("; "));

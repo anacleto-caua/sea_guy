@@ -144,9 +144,10 @@ async fn remove_download(core: State<'_, Core>, info_hash: String, delete_files:
 }
 
 /// Delete a library entry's files and torrents; `dry_run` only reports.
+/// `later` puts the entry on / takes it off Watch later in the same go.
 #[tauri::command]
-async fn delete_media(core: State<'_, Core>, media_id: i64, dry_run: bool) -> CmdResult<DeletePlan> {
-    core.delete_media(media_id, dry_run).await.map_err(err)
+async fn delete_media(core: State<'_, Core>, media_id: i64, dry_run: bool, later: Option<bool>) -> CmdResult<DeletePlan> {
+    core.delete_media(media_id, dry_run, later).await.map_err(err)
 }
 
 #[tauri::command]

@@ -55,7 +55,7 @@ async fn delete_then_unlist_hides_the_entry() {
         .unwrap();
     core.set_watch_later(movie, true).await.unwrap();
 
-    let plan = core.delete_media(movie, false).await.unwrap();
+    let plan = core.delete_media(movie, false, None).await.unwrap();
     assert!(plan.watchlist && plan.listed, "still on Watch later");
     core.set_watch_later(movie, false).await.unwrap();
     assert!(!listed(&core, movie).await, "nothing left to show");
@@ -140,7 +140,7 @@ async fn delete_episodes_and_entries() {
         .unwrap();
     assert_eq!(grabbed, vec![1], "the follower must not grab it again");
 
-    let plan = core.delete_media(show, false).await.unwrap();
+    let plan = core.delete_media(show, false, None).await.unwrap();
     assert!(plan.listed, "followed entries stay listed");
     assert!(!lib.join("Show/Show - 02.mkv").exists());
     assert_eq!(file_path(&core, ep2).await, None);
@@ -151,7 +151,7 @@ async fn delete_episodes_and_entries() {
     let movie = add_media(&core, "movie", "Movie", false).await;
     let m1 = add_episode(&core, movie, 1, 1, &lib.join("Movie (2001)/Movie.mkv")).await;
     core.set_watched(m1, true).await.unwrap();
-    let plan = core.delete_media(movie, false).await.unwrap();
+    let plan = core.delete_media(movie, false, None).await.unwrap();
     assert!(!plan.listed);
     assert!(media_exists(&core, movie).await, "records are never dropped");
     assert!(!listed(&core, movie).await);
@@ -159,11 +159,17 @@ async fn delete_episodes_and_entries() {
     let watched: bool = sqlx::query_scalar("SELECT watched FROM episodes WHERE id = ?").bind(m1).fetch_one(&core.db).await.unwrap();
     assert!(watched, "watch history survives the delete");
 
+    // Asked to keep it on Watch later: still listed, under that filter.
+    let kept = add_media(&core, "movie", "Kept", false).await;
+    add_episode(&core, kept, 1, 1, &lib.join("Kept (2002)/Kept.mkv")).await;
+    let plan = core.delete_media(kept, false, Some(true)).await.unwrap();
+    assert!(plan.listed && listed(&core, kept).await);
+
     // Files outside the library are never touched.
     let outside = add_media(&core, "movie", "Elsewhere", false).await;
     let far = dir.join("elsewhere/Elsewhere.mkv");
     add_episode(&core, outside, 1, 1, &far).await;
-    let plan = core.delete_media(outside, false).await.unwrap();
+    let plan = core.delete_media(outside, false, None).await.unwrap();
     assert!(plan.files.is_empty());
     assert_eq!(plan.skipped.len(), 1);
     assert!(far.exists());
