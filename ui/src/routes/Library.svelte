@@ -256,7 +256,7 @@
     mediaId={deleting.id}
     title={deleting.title}
     ondone={(plan) => {
-      if (!plan.keeps_entry) nav.forget(deleting!.id);
+      if (!plan.listed) nav.forget(deleting!.id);
       deleting = null;
       load();
     }}

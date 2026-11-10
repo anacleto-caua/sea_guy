@@ -203,6 +203,35 @@ async fn scan_is_idempotent_and_respects_manual_matches() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Fixing a match onto an entry that already exists merges the two; an
+/// episode both have keeps the watch history of either.
+#[tokio::test]
+async fn merging_entries_keeps_watch_history() {
+    let root = tmp("merge");
+    let core = Core::start(AppPaths::at(root.join("data"))).await.unwrap();
+    let target = library::upsert_meta(&core.db, &meta(1, "Chobits", MediaKind::Anime, 2002), None).await.unwrap();
+    let stray: i64 = sqlx::query_scalar("INSERT INTO media (kind, title) VALUES ('anime', 'chobits?') RETURNING id")
+        .fetch_one(&core.db)
+        .await
+        .unwrap();
+    for (media, number, watched) in [(target, 1, false), (stray, 1, true), (stray, 2, true)] {
+        sqlx::query("INSERT INTO episodes (media_id, season, number, watched) VALUES (?, 1, ?, ?)")
+            .bind(media)
+            .bind(number)
+            .bind(watched)
+            .execute(&core.db)
+            .await
+            .unwrap();
+    }
+    let merged = library::assign_meta(&core.db, stray, &meta(1, "Chobits", MediaKind::Anime, 2002), true).await.unwrap();
+    assert_eq!(merged, target);
+    let d = library::get(&core.db, target).await.unwrap();
+    assert_eq!(d.episodes.iter().map(|e| (e.number, e.watched)).collect::<Vec<_>>(), vec![(1, true), (2, true)]);
+
+    core.shutdown().await;
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[tokio::test]
 async fn imports_finished_download_with_hardlinks_and_sidecars() {
     let root = tmp("import");

@@ -144,8 +144,8 @@
   function deleted(plan: DeletePlan) {
     const whole = deleting?.episode == null;
     deleting = null;
-    // The entry is gone: drop it from history too, so back doesn't return to it.
-    if (whole && !plan.keeps_entry) nav.forget(id);
+    // Hidden from the Library now: drop it from history too, so back doesn't return to it.
+    if (whole && !plan.listed) nav.forget(id);
     else if (m) load(m.id);
   }
 
@@ -210,8 +210,8 @@
           class:following={m.watchlist}
           title="Keep it on the Watch later list"
           onclick={() => run(() => api.setWatchLater(m!.id, !m!.watchlist)).then(() => {
-            // An entry that only existed for the list is gone after removing it.
-            if (m!.watchlist && !m!.path && !m!.episodes.length && !m!.followed) nav.forget(m!.id);
+            // An entry that only existed for the list leaves the Library with it.
+            if (m!.watchlist && !m!.followed && !m!.episodes.some((e) => e.file_path)) nav.forget(m!.id);
             else load(m!.id);
           })}
         >

@@ -124,19 +124,12 @@ pub async fn remove(db: &SqlitePool, id: i64) -> Result<()> {
     Ok(())
 }
 
-/// Take an entry off the Watch later list (its saved releases go too).
-/// Entries that only existed for the list (no files, not followed) are removed.
+/// Take an entry off the Watch later list (its saved releases go too). The
+/// entry itself stays; with nothing else keeping it listed it's hidden
+/// from the Library (see [`library::LISTED`]).
 pub async fn unlist(db: &SqlitePool, media_id: i64) -> Result<()> {
     sqlx::query("DELETE FROM saved_releases WHERE media_id = ?").bind(media_id).execute(db).await?;
     sqlx::query("UPDATE media SET watchlist = 0 WHERE id = ?").bind(media_id).execute(db).await?;
-    sqlx::query(
-        "DELETE FROM media WHERE id = ? AND path IS NULL AND followed = 0
-         AND NOT EXISTS (SELECT 1 FROM episodes WHERE media_id = media.id)
-         AND NOT EXISTS (SELECT 1 FROM downloads WHERE media_id = media.id)",
-    )
-    .bind(media_id)
-    .execute(db)
-    .await?;
     Ok(())
 }
 

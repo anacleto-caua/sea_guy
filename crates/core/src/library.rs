@@ -525,7 +525,24 @@ pub async fn assign_meta(db: &SqlitePool, media_id: i64, m: &MediaMeta, manual: 
     };
 
     let mut tx = db.begin().await?;
+    // Episodes both rows have: keep the watch history (and a file) of either
+    // before the leftover duplicates go with the merged row.
+    sqlx::query(
+        "UPDATE episodes AS t SET watched = MAX(t.watched, o.watched), position_s = MAX(t.position_s, o.position_s),
+                file_path = COALESCE(t.file_path, o.file_path)
+         FROM episodes AS o
+         WHERE t.media_id = ? AND o.media_id = ? AND o.season IS t.season AND o.number = t.number AND t.season IS NOT 0",
+    )
+    .bind(target)
+    .bind(media_id)
+    .execute(&mut *tx)
+    .await?;
     sqlx::query("UPDATE OR IGNORE episodes SET media_id = ? WHERE media_id = ?")
+        .bind(target)
+        .bind(media_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE OR IGNORE grabs SET media_id = ? WHERE media_id = ?")
         .bind(target)
         .bind(media_id)
         .execute(&mut *tx)
@@ -592,8 +609,24 @@ pub struct MediaSummary {
     pub missing_subs: i64,
 }
 
+/// Which entries the Library shows. Entries are never deleted (their watch
+/// history is kept); one with no files, no live download, not followed and
+/// not on Watch later is just hidden until something brings it back.
+pub const LISTED: &str = "(m.followed = 1 OR m.watchlist = 1
+    OR EXISTS (SELECT 1 FROM episodes x WHERE x.media_id = m.id AND x.file_path IS NOT NULL)
+    OR EXISTS (SELECT 1 FROM downloads d WHERE d.media_id = m.id AND d.state != 'removed' AND d.imported_at IS NULL))";
+
+/// Whether the Library shows this entry (see [`LISTED`]).
+pub async fn is_listed(db: &SqlitePool, media_id: i64) -> Result<bool> {
+    Ok(sqlx::query_scalar(&format!("SELECT {LISTED} FROM media m WHERE m.id = ?"))
+        .bind(media_id)
+        .fetch_optional(db)
+        .await?
+        .unwrap_or(false))
+}
+
 pub async fn list(db: &SqlitePool) -> Result<Vec<MediaSummary>> {
-    Ok(sqlx::query_as(
+    Ok(sqlx::query_as(&format!(
         "SELECT m.id, m.kind, m.title, m.year, m.cover_url, m.format, m.total_episodes,
                 COUNT(CASE WHEN e.season IS NOT 0 THEN e.file_path END) AS available,
                 COALESCE(SUM(CASE WHEN e.season IS NOT 0 THEN e.watched END), 0) AS watched,
@@ -611,9 +644,10 @@ pub async fn list(db: &SqlitePool) -> Result<Vec<MediaSummary>> {
                 m.followed, m.watchlist,
                 (SELECT COUNT(*) FROM saved_releases r WHERE r.media_id = m.id) AS saved_releases
          FROM media m LEFT JOIN episodes e ON e.media_id = m.id
+         WHERE {LISTED}
          GROUP BY m.id
-         ORDER BY m.title COLLATE NOCASE",
-    )
+         ORDER BY m.title COLLATE NOCASE"
+    ))
     .fetch_all(db)
     .await?)
 }

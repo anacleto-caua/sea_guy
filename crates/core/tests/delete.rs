@@ -33,6 +33,42 @@ async fn media_exists(core: &Core, id: i64) -> bool {
     sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM media WHERE id = ?").bind(id).fetch_one(&core.db).await.unwrap() == 1
 }
 
+async fn listed(core: &Core, id: i64) -> bool {
+    core.library().await.unwrap().iter().any(|m| m.id == id)
+}
+
+/// The DEBS / FLCL bug: an entry on Watch later whose files were deleted,
+/// then taken off the list, stayed in the Library with no way to remove it.
+#[tokio::test]
+async fn delete_then_unlist_hides_the_entry() {
+    let dir = std::env::temp_dir().join(format!("sea_core_unlist_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let core = Core::start(AppPaths::at(&dir)).await.unwrap();
+    let lib = core.settings().await.unwrap().library_dir;
+
+    let movie = add_media(&core, "movie", "Some Film", false).await;
+    add_episode(&core, movie, 1, 1, &lib.join("Movies/Some Film (2004)/Some Film (2004).mkv")).await;
+    sqlx::query("INSERT INTO downloads (release_name, magnet, info_hash, state, media_id) VALUES ('x', 'magnet:?x', 'abc', 'removed', ?)")
+        .bind(movie)
+        .execute(&core.db)
+        .await
+        .unwrap();
+    core.set_watch_later(movie, true).await.unwrap();
+
+    let plan = core.delete_media(movie, false).await.unwrap();
+    assert!(plan.watchlist && plan.listed, "still on Watch later");
+    core.set_watch_later(movie, false).await.unwrap();
+    assert!(!listed(&core, movie).await, "nothing left to show");
+    assert!(media_exists(&core, movie).await, "but the record is kept");
+
+    // Downloading it again brings the same entry back.
+    sqlx::query("UPDATE downloads SET state = 'added', imported_at = NULL WHERE info_hash = 'abc'").execute(&core.db).await.unwrap();
+    assert!(listed(&core, movie).await);
+
+    core.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test]
 async fn delete_episodes_and_entries() {
     let dir = std::env::temp_dir().join(format!("sea_core_delete_{}", std::process::id()));
@@ -64,18 +100,23 @@ async fn delete_episodes_and_entries() {
     assert_eq!(grabbed, vec![1], "the follower must not grab it again");
 
     let plan = core.delete_media(show, false).await.unwrap();
-    assert!(plan.keeps_entry);
+    assert!(plan.listed, "followed entries stay listed");
     assert!(!lib.join("Show/Show - 02.mkv").exists());
     assert_eq!(file_path(&core, ep2).await, None);
-    assert!(media_exists(&core, show).await, "followed entries stay");
+    assert!(media_exists(&core, show).await);
 
-    // An unfollowed movie goes entirely, folder included.
+    // An unfollowed movie: files and folder go, the record (and its watch
+    // history) stays, hidden from the Library.
     let movie = add_media(&core, "movie", "Movie", false).await;
-    add_episode(&core, movie, 1, 1, &lib.join("Movie (2001)/Movie.mkv")).await;
+    let m1 = add_episode(&core, movie, 1, 1, &lib.join("Movie (2001)/Movie.mkv")).await;
+    core.set_watched(m1, true).await.unwrap();
     let plan = core.delete_media(movie, false).await.unwrap();
-    assert!(!plan.keeps_entry);
-    assert!(!media_exists(&core, movie).await);
+    assert!(!plan.listed);
+    assert!(media_exists(&core, movie).await, "records are never dropped");
+    assert!(!listed(&core, movie).await);
     assert!(!lib.join("Movie (2001)").exists());
+    let watched: bool = sqlx::query_scalar("SELECT watched FROM episodes WHERE id = ?").bind(m1).fetch_one(&core.db).await.unwrap();
+    assert!(watched, "watch history survives the delete");
 
     // Files outside the library are never touched.
     let outside = add_media(&core, "movie", "Elsewhere", false).await;
@@ -85,7 +126,7 @@ async fn delete_episodes_and_entries() {
     assert!(plan.files.is_empty());
     assert_eq!(plan.skipped.len(), 1);
     assert!(far.exists());
-    assert!(media_exists(&core, outside).await, "kept while its file is still there");
+    assert!(plan.listed, "listed while its file is still there");
 
     core.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);

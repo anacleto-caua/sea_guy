@@ -380,7 +380,11 @@ export interface DeletePlan {
   torrents: string[];
   kept_torrents: string[];
   skipped: string[];
-  keeps_entry: boolean;
+  /** Followed / on Watch later before the delete. */
+  followed: boolean;
+  watchlist: boolean;
+  /** Still shown in the Library afterwards; otherwise hidden (its history is kept). */
+  listed: boolean;
 }
 
 export interface DownloadView extends DownloadInfo {

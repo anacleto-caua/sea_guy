@@ -10,6 +10,7 @@ A single-process media app: search torrent indexers → download (librqbit) → 
 - **Nothing runs unless the app is open.** No services, autostart, daemons. Everything long-lived hangs off `Core` and stops in `Core::shutdown()`; background loops `select!` on the shutdown token. The only exception is Android's foreground service, which exists only while a download is active and whose button kills the process.
 - **User files are never moved or modified.** Scans index in place; imports hardlink (copy fallback) so torrents keep seeding.
 - **Be strict in automation.** A missed auto-grab is fine; a wrong one isn't.
+- **Never drop records.** `media`/`episodes` rows are kept forever (watch history); "delete" removes files and torrents only. The Library shows an entry only while `library::LISTED` holds (followed, on Watch later, has a file, or a live download); otherwise it's hidden, and comes back when it's downloaded again. The one exception is `assign_meta` merging a duplicate row into another (episodes/history move first).
 - **Seeding never stops on its own.** There's no seed ratio; finished torrents seed while the app is open.
 
 ## Environment gotchas (this machine)

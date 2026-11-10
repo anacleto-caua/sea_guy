@@ -72,9 +72,11 @@
       {/if}
       {#if episodeId == null}
         <p class="muted">
-          {plan.keeps_entry
-            ? "The entry stays in the Library because you follow it or it's on Watch later."
-            : "The entry and its watch history are removed from the Library."}
+          {plan.followed
+            ? "It stays in the Library because you follow it."
+            : plan.watchlist
+              ? "It stays in the Library under Watch later."
+              : "It leaves the Library. Its watch history is kept, so it comes back as it was if you get it again."}
         </p>
       {/if}
     {/if}

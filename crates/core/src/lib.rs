@@ -719,7 +719,8 @@ impl Core {
 
     /// Delete everything of a library entry: its files, their subtitle/audio
     /// sidecars, and the torrents they came from (with the downloaded files).
-    /// The entry goes too unless it's followed or on Watch later. `dry_run`
+    /// The entry and its watch history are kept; not followed and not on
+    /// Watch later, it's hidden from the Library. `dry_run`
     /// only reports what would go, for the confirmation dialog.
     pub async fn delete_media(&self, media_id: i64, dry_run: bool) -> Result<DeletePlan> {
         self.delete(media_id, None, dry_run).await
@@ -766,7 +767,7 @@ impl Core {
             Vec::new()
         };
 
-        let mut plan = DeletePlan { keeps_entry: only.is_some() || followed || watchlist, ..Default::default() };
+        let mut plan = DeletePlan { followed, watchlist, ..Default::default() };
         let mut remove: Vec<(String, PathBuf)> = Vec::new();
         for t in self.torrents.list().await {
             let fed: Vec<PathBuf> = library::imported_copies(Path::new(&t.content_path), &all)
@@ -808,10 +809,8 @@ impl Core {
             mark_removed(&self.db, hash).await?;
         }
         let failed = self.delete_library_files(&files, &s.library_dir).await?;
-        let mut left = false;
         for (id, season, number, path) in &targets {
             if Path::new(path).is_file() {
-                left = true;
                 continue;
             }
             // Missing files count as deleted too.
@@ -825,9 +824,7 @@ impl Core {
                     .await?;
             }
         }
-        if !plan.keeps_entry && !left {
-            sqlx::query("DELETE FROM media WHERE id = ?").bind(media_id).execute(&self.db).await?;
-        }
+        plan.listed = library::is_listed(&self.db, media_id).await?;
         anyhow::ensure!(failed.is_empty(), "couldn't delete {}", failed.join("; "));
         Ok(plan)
     }
@@ -898,8 +895,12 @@ pub struct DeletePlan {
     pub kept_torrents: Vec<String>,
     /// Files outside the library and the removed torrents: never deleted.
     pub skipped: Vec<String>,
-    /// The entry stays (followed, on Watch later, or a single episode).
-    pub keeps_entry: bool,
+    /// The entry is followed / on Watch later (before the delete).
+    pub followed: bool,
+    pub watchlist: bool,
+    /// The Library still shows the entry afterwards (followed, on Watch
+    /// later, or files left). Otherwise it's hidden; its history is kept.
+    pub listed: bool,
 }
 
 /// A torrent as the Downloads page shows it.

@@ -100,9 +100,10 @@ async fn save_for_later_files_under_the_matched_title() {
     let y = watchlist::save(&core.db, &req("Unknown Thing 1999 720p", "magnet:?y"), Scope::Movies, &cat).await.unwrap();
     assert_eq!(x, y);
 
-    // Taking an entry that only existed for the list off it removes it.
+    // Taking an entry that only existed for the list off it hides it; the record stays.
     core.set_watch_later(x, false).await.unwrap();
-    assert!(library::get(&core.db, x).await.is_err());
+    assert!(!library::list(&core.db).await.unwrap().iter().any(|m| m.id == x));
+    assert!(library::get(&core.db, x).await.unwrap().saved.is_empty());
     core.remove_saved(d.saved[0].id).await.unwrap();
     assert_eq!(library::get(&core.db, a).await.unwrap().saved.len(), 1);
 
