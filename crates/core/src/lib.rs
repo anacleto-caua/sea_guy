@@ -16,6 +16,7 @@ pub mod scoring;
 pub mod settings;
 pub mod subcheck;
 pub mod subs;
+pub mod sync;
 pub mod torrent;
 pub mod watchlist;
 
@@ -43,6 +44,8 @@ pub struct Core {
     pub player: Arc<player::Player>,
     /// Serializes scans and imports so they don't race on the same rows.
     library_lock: Arc<Mutex<()>>,
+    /// Device sync, while it's switched on.
+    devices: Mutex<Option<sync::DeviceSync>>,
     shutdown: CancellationToken,
 }
 
@@ -66,7 +69,22 @@ impl Core {
         }
         let torrents = TorrentEngine::start(EngineConfig::from_settings(paths.torrent_state_dir(), &settings), shutdown.clone());
         let player = Arc::new(player::Player::new(paths.data_dir.join("ipc"), shutdown.clone()));
-        let core = Self { db, paths, http, torrents, player, library_lock: Arc::new(Mutex::new(())), shutdown };
+        let core = Self {
+            db,
+            paths,
+            http,
+            torrents,
+            player,
+            library_lock: Arc::new(Mutex::new(())),
+            devices: Mutex::new(None),
+            shutdown,
+        };
+        if settings.sync_devices {
+            // Sync is a convenience: never let it keep the app from starting.
+            if let Err(e) = core.restart_devices(&settings).await {
+                tracing::warn!("device sync didn't start: {e:#}");
+            }
+        }
         core.spawn_importer();
         core.spawn_follower();
         core.spawn_stats();
@@ -981,15 +999,75 @@ impl Core {
     }
 
     pub async fn save_settings(&self, s: &Settings) -> Result<()> {
+        let old = self.settings().await?;
         s.save(&self.db).await?;
         self.torrents.reconfigure(EngineConfig::from_settings(self.paths.torrent_state_dir(), s)).await;
+        if old.sync_devices != s.sync_devices || old.device_name != s.device_name {
+            self.restart_devices(s).await?;
+        }
         Ok(())
+    }
+
+    /// Stops device sync and starts it again if the settings say so.
+    async fn restart_devices(&self, s: &Settings) -> Result<()> {
+        let mut slot = self.devices.lock().await;
+        if let Some(old) = slot.take() {
+            old.stop();
+        }
+        if !s.sync_devices {
+            return Ok(());
+        }
+        let name = s.device_name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(sync::default_device_name);
+        let mut cfg = around::Config::new(self.paths.data_dir.join("around"), name, sync::APP);
+        // Only syncing records: no browser downloads from this device.
+        cfg.browser_port = None;
+        *slot = Some(sync::DeviceSync::start(self.db.clone(), self.library_lock.clone(), cfg, &self.shutdown).await?);
+        Ok(())
+    }
+
+    /// Paired devices, nearby devices showing a code, and this device's own code.
+    pub async fn devices(&self) -> sync::DevicesView {
+        self.devices.lock().await.as_ref().map_or_else(sync::DevicesView::off, |d| d.view())
+    }
+
+    /// Runs `f` on the running device sync, or fails if it's switched off.
+    async fn with_devices<T>(&self, f: impl AsyncFnOnce(&sync::DeviceSync) -> Result<T>) -> Result<T> {
+        let slot = self.devices.lock().await;
+        let d = slot.as_ref().ok_or_else(|| anyhow::anyhow!("device sync is off (Settings → Devices)"))?;
+        f(d).await
+    }
+
+    pub async fn pair_show_code(&self) -> Result<String> {
+        self.with_devices(async |d| d.show_code()).await
+    }
+
+    pub async fn pair_cancel(&self) -> Result<()> {
+        self.with_devices(async |d| d.cancel_code()).await
+    }
+
+    pub async fn pair_join(&self, host: &str, code: &str) -> Result<String> {
+        self.with_devices(async |d| d.join(host, code).await).await
+    }
+
+    pub async fn forget_device(&self, id: &str) -> Result<()> {
+        self.with_devices(async |d| d.forget(id)).await
+    }
+
+    pub async fn ban_device(&self, id: &str) -> Result<()> {
+        self.with_devices(async |d| d.ban(id)).await
+    }
+
+    pub async fn sync_devices_now(&self) -> Result<usize> {
+        self.with_devices(async |d| d.sync_now().await).await
     }
 
     /// Stop torrents and all background work, then close the database. Idempotent.
     pub async fn shutdown(&self) {
         self.player.stop().await;
         self.torrents.shutdown().await;
+        if let Some(d) = self.devices.lock().await.take() {
+            d.stop();
+        }
         self.shutdown.cancel();
         self.db.close().await;
         tracing::info!("sea_core shut down");

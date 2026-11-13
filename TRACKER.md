@@ -9,10 +9,10 @@ A single-process media app (Rust core + Tauri 2 + Svelte 5): search torrent inde
 | ID | Task | Status | Done by |
 | --- | --- | --- | --- |
 | T0 | Project manager setup | done | manager |
-| T1 | around as a dependency; Node started/stopped with Core; stable sync keys for media (AniList/IMDb/TMDB id) | todo | manager |
-| T2 | Sync collections: watch later (+ saved magnets) and per-episode watched/position; merge rules | todo | manager |
-| T3 | Settings → Devices: pair by 4-digit code, list/unpair/ban, sync status | todo | |
-| T4 | Two-device test (two Cores on loopback) + docs | todo | |
+| T1 | around as a dependency; Node started/stopped with Core; stable sync keys for media (AniList/IMDb/TMDB id) | done | manager |
+| T2 | Sync collections: watch later (+ saved magnets) and per-episode watched/position; merge rules | done | manager |
+| T3 | Settings → Devices: pair by 4-digit code, list/unpair/ban, sync status | done | manager |
+| T4 | Two-device test (two devices on loopback) + docs | done | manager |
 
 ## Decisions
 
@@ -22,6 +22,9 @@ A single-process media app (Rust core + Tauri 2 + Svelte 5): search torrent inde
 | 2026-11-13 | Follows are not synced | User choice; auto-grab stays per device |
 | 2026-11-13 | Merge: watched wins (OR), furthest position wins | User choice; no timestamps needed, both sides converge |
 | 2026-11-13 | Pairing by 4-digit code only for now; QR later | Avoids an Android camera plugin |
+| 2026-11-13 | Sync off by default (Settings → Devices) | Starting a LAN server triggers the Windows firewall prompt; user opts in |
+| 2026-11-13 | One entry per title; loop + `sync_base` three-way merge instead of hooking every write | Watch later/progress are written from many places; a 5s diff catches all of them |
+| 2026-11-13 | Watch later and saved releases follow the latest change; union on conflict | Removals must sync, but a conflict never silently drops an entry |
 | 2026-11-13 | Only titles with an AniList/IMDb/TMDB id sync | Local row ids differ per device; unmatched folders have no shared key |
 
 ## Log
@@ -29,3 +32,4 @@ A single-process media app (Rust core + Tauri 2 + Svelte 5): search torrent inde
 - 2026-11-13: project set up with the project-manager workflow.
 - 2026-11-13: T1 opened (around integration); open questions sent to the user.
 - 2026-11-13: answers in; T1 split into T1–T4.
+- 2026-11-13: T1–T4 done in one go: sync.rs + migration 0007, Settings → Devices, 7 Tauri commands, tests/sync.rs (merge rules + two devices on loopback). Found around's follow race (pull before subscribe); worked around with a 30s re-pull. Freed 7.7 GB of incremental cache (disk was full).

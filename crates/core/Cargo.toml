@@ -23,6 +23,7 @@ futures.workspace = true
 librqbit.workspace = true
 if-addrs.workspace = true
 same-file.workspace = true
+around.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }

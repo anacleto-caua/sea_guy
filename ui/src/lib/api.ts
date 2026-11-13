@@ -21,6 +21,31 @@ export interface Settings {
   torznab: TorznabIndexer[];
   disabled_indexers: IndexerId[];
   upnp: boolean;
+  sync_devices: boolean;
+  device_name: string | null;
+}
+
+// Mirrors sea_core::sync::DevicesView.
+export interface DeviceView {
+  id: string;
+  name: string;
+  state: "paired" | "banned";
+  online: boolean;
+}
+
+export interface PairingHost {
+  id: string;
+  name: string;
+  addr: string;
+}
+
+export interface DevicesView {
+  enabled: boolean;
+  id: string | null;
+  name: string | null;
+  code: string | null;
+  devices: DeviceView[];
+  hosts: PairingHost[];
 }
 
 export type MetaSource = "anilist" | "tmdb" | "imdb";
@@ -264,6 +289,13 @@ export const api = {
     invoke<DownloadInfo>("download_for", { mediaId, releaseName, link }),
   removeSaved: (savedId: number) => invoke<void>("remove_saved", { savedId }),
   setWatchLater: (mediaId: number, on: boolean) => invoke<void>("set_watch_later", { mediaId, on }),
+  devices: () => invoke<DevicesView>("devices"),
+  pairShowCode: () => invoke<string>("pair_show_code"),
+  pairCancel: () => invoke<void>("pair_cancel"),
+  pairJoin: (host: string, code: string) => invoke<string>("pair_join", { host, code }),
+  forgetDevice: (id: string) => invoke<void>("forget_device", { id }),
+  banDevice: (id: string) => invoke<void>("ban_device", { id }),
+  syncDevicesNow: () => invoke<number>("sync_devices_now"),
   engineStatus: () => invoke<EngineStatus>("engine_status"),
   pauseDownload: (infoHash: string) => invoke<void>("pause_download", { infoHash }),
   resumeDownload: (infoHash: string) => invoke<void>("resume_download", { infoHash }),

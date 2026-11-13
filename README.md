@@ -18,6 +18,7 @@ One desktop app (Windows, Linux; Android build available) that finds, downloads,
 | **Import** | Finished downloads are hardlinked into `Anime/<Title (Year)>/Season 01/<Title> - S01E03 [group].mkv` or `Movies/<Title (Year)>/`, subtitles and audio tracks included. The torrent keeps seeding from `Downloads/`; no extra disk space used. |
 | **Playback** | mpv with your audio/subtitle language order (global or per show), external `.ass`/`.mka` files and `Fonts/` folders picked up automatically. Resume where you stopped; episodes are marked watched at the end or at 90%. |
 | **Follow shows** | While the app is open, followed shows are checked every 30 minutes and new episodes download automatically. Strict matching: the wrong season or a spin-off isn't grabbed. Finished shows get one complete batch. |
+| **Devices** | Pair your PC and phone once with a 4-digit code (Settings → Devices); while sea_guy is open on both and they're on the same Wi-Fi, they share Watch later (with saved releases), what you've watched and where you stopped. Videos, downloads and followed shows stay on each device. Watched on any device wins; the furthest position wins. Built on [around](../around). |
 | **Subtitles** | Per-episode search on OpenSubtitles (free API key) in your languages; exact-file matches first. Saved as `<video>.<lang>.srt` so mpv picks them up. |
 
 ## Install and run
@@ -53,11 +54,12 @@ One desktop app (Windows, Linux; Android build available) that finds, downloads,
 | Follow interval | Minutes between new-episode checks (0 = off). Only while the app is open. |
 | Sources | Turn built-in sources on/off. |
 | Torznab indexers | URL + API key + categories, with a Test button. |
+| Devices | Off by default. Sync with paired devices on the local network, and this device's name. Windows asks once to allow connections: allow private networks. |
 | TMDB / OpenSubtitles keys | Free. TMDB is optional (movies/TV match via Cinemeta without it); OpenSubtitles is needed for the Subs button. |
 
 ## Building from source
 
-Needs Rust (stable, MSVC on Windows), Node.js 20+ and, for Android, the Android SDK + NDK and a JDK 17+.
+Needs the [around](../around) repo checked out next to this one, Rust (stable, MSVC on Windows), Node.js 20+ and, for Android, the Android SDK + NDK and a JDK 17+.
 
 ```sh
 npm install
@@ -86,6 +88,7 @@ crates/core   sea_core: everything except UI (no Tauri dependency)
   src/player.rs   mpv + JSON IPC
   src/automation.rs  follow/auto-grab rules
   src/subs.rs     OpenSubtitles
+  src/sync.rs     device sync (around): Watch later + watch progress
   migrations/     SQLite schema
 crates/app    Tauri shell: commands, Android plugins (gen/android)
 ui/           Svelte 5 + TypeScript frontend
@@ -95,6 +98,7 @@ ui/           Svelte 5 + TypeScript frontend
 
 - **Windows VPN kill switch is a watchdog**, not socket binding: librqbit can't bind to an adapter on Windows (it does on Linux). Turn on your VPN client's own kill switch as well.
 - **Android:** playback is handed to an installed player (mpv-android recommended; VLC starts from the beginning). Language preferences and watch progress aren't carried over there. Background downloading uses a notification that only exists while something is downloading; its "Stop everything" button ends the app. Not yet tested on a physical device.
+- **Device sync** has only been tested with two devices on one machine. Titles sync only when matched to AniList, IMDb or TMDB, and only by the same id on both (an entry matched to AniList on one device and IMDb on the other syncs as two). Extras' watched flags stay local. Unmarking an episode is undone by a device that still has it watched. On Android, finding devices may need the PC to show the code (or typing the PC's address).
 - **Not tested live:** OpenSubtitles (needs a key) and Torznab (needs Jackett/Prowlarr). Use the Test button / error messages.
 - Release names whose title ends in a number (e.g. "Mob Psycho 100") can be misread as an episode number.
 - Torrenting copyrighted material is illegal in many countries. Use a VPN and know your local laws.

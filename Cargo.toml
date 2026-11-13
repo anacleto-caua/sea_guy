@@ -26,3 +26,5 @@ futures = "0.3"
 librqbit = { version = "9", default-features = false, features = ["rust-tls"] }
 if-addrs = "0.13"
 same-file = "1"
+# LAN sync between the user's devices (sibling repo).
+around = { path = "../around" }

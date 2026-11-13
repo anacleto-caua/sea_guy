@@ -1,9 +1,11 @@
 <script lang="ts">
   import { api, type AppInfo, type IndexerId, type NetInterface, type Settings } from "../lib/api";
   import TorznabEditor from "../lib/TorznabEditor.svelte";
+  import Devices from "../lib/Devices.svelte";
 
-  // Unused: the form keeps unsaved edits across tab switches.
-  let { active: _active = true }: { active?: boolean } = $props();
+  // The form keeps unsaved edits across tab switches; only Devices polls.
+  let { active = true }: { active?: boolean } = $props();
+  let devicesView: Devices | undefined = $state();
 
   let s = $state<Settings | null>(null);
   let info = $state<AppInfo | null>(null);
@@ -59,11 +61,13 @@
     s.tmdb_api_key = s.tmdb_api_key?.trim() || null;
     s.mpv_path = s.mpv_path?.trim() || null;
     s.opensubtitles_api_key = s.opensubtitles_api_key?.trim() || null;
+    s.device_name = s.device_name?.trim() || null;
     // An emptied number input binds as null/""; both mean "no cap".
     if (!s.movie_profile.max_size_gb) s.movie_profile.max_size_gb = null;
     try {
       await api.saveSettings($state.snapshot(s));
       status = "Saved";
+      devicesView?.refresh();
       setTimeout(() => (status = ""), 2000);
     } catch (e) {
       error = String(e);
@@ -223,6 +227,21 @@
       <span>Keep running in tray while downloads are active (otherwise closing the window stops everything)</span>
     </label>
 
+    <h2>Devices</h2>
+    <p class="muted small">
+      Share Watch later (with saved releases), what you've watched and where you stopped with your other devices on the same
+      Wi-Fi, while sea_guy is open on both. Videos, downloads and followed shows stay on each device. Watched on any device
+      wins; the furthest position wins. Only titles matched to AniList, IMDb or TMDB sync.
+    </p>
+    <label class="check">
+      <input type="checkbox" bind:checked={s.sync_devices} />
+      <span>Sync with my devices <small class="muted">Windows asks once to allow connections: allow private networks</small></span>
+    </label>
+    <label>
+      <span>This device's name <small class="muted">shown on your other devices</small></span>
+      <input bind:value={s.device_name} placeholder="computer name" />
+    </label>
+
     <h2>Metadata</h2>
     <label>
       <span>TMDB API key <small class="muted">optional · movies and TV are matched via IMDb (Cinemeta) without it</small></span>
@@ -249,6 +268,8 @@
       <span class="muted">{status}</span>
     </div>
   </form>
+
+  <Devices bind:this={devicesView} {active} />
 
   {#if info}
     <p class="muted foot">

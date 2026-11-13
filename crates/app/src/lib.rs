@@ -5,6 +5,7 @@ use sea_core::library::{ImportResult, MediaDetail, MediaSummary, ScanReport};
 use sea_core::metadata::{MediaKind, MediaMeta, MetaSource};
 use sea_core::player::{find_mpv, NowPlaying};
 use sea_core::subs::SubtitleHit;
+use sea_core::sync::DevicesView;
 use sea_core::torrent::{DownloadInfo, EngineStatus, SessionInfo};
 use sea_core::watchlist::SaveRequest;
 use sea_core::{net, parser, paths::AppPaths, Core, DeletePlan, DownloadView, Settings, TitleHit, TitleReleases};
@@ -390,6 +391,42 @@ async fn mpv_location(core: State<'_, Core>) -> CmdResult<Option<String>> {
 }
 
 #[tauri::command]
+async fn devices(core: State<'_, Core>) -> CmdResult<DevicesView> {
+    Ok(core.devices().await)
+}
+
+#[tauri::command]
+async fn pair_show_code(core: State<'_, Core>) -> CmdResult<String> {
+    core.pair_show_code().await.map_err(err)
+}
+
+#[tauri::command]
+async fn pair_cancel(core: State<'_, Core>) -> CmdResult<()> {
+    core.pair_cancel().await.map_err(err)
+}
+
+/// `host`: a device id from the nearby list, or an address typed by hand.
+#[tauri::command]
+async fn pair_join(core: State<'_, Core>, host: String, code: String) -> CmdResult<String> {
+    core.pair_join(&host, &code).await.map_err(err)
+}
+
+#[tauri::command]
+async fn forget_device(core: State<'_, Core>, id: String) -> CmdResult<()> {
+    core.forget_device(&id).await.map_err(err)
+}
+
+#[tauri::command]
+async fn ban_device(core: State<'_, Core>, id: String) -> CmdResult<()> {
+    core.ban_device(&id).await.map_err(err)
+}
+
+#[tauri::command]
+async fn sync_devices_now(core: State<'_, Core>) -> CmdResult<usize> {
+    core.sync_devices_now().await.map_err(err)
+}
+
+#[tauri::command]
 fn list_interfaces() -> Vec<net::Interface> {
     net::list_interfaces()
 }
@@ -484,6 +521,13 @@ pub fn run() {
             download_for,
             remove_saved,
             set_watch_later,
+            devices,
+            pair_show_code,
+            pair_cancel,
+            pair_join,
+            forget_device,
+            ban_device,
+            sync_devices_now,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build sea_guy");

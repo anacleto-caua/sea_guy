@@ -49,6 +49,10 @@ pub struct Settings {
     pub disabled_indexers: Vec<IndexerId>,
     /// Forward the torrent port on the router via UPnP (ignored with a VPN interface set).
     pub upnp: bool,
+    /// Sync Watch later and watch progress with paired devices on the local network.
+    pub sync_devices: bool,
+    /// How this device shows up on the others; None = the computer's name.
+    pub device_name: Option<String>,
 }
 
 impl Settings {
@@ -83,6 +87,8 @@ impl Default for Settings {
             torznab: Vec::new(),
             disabled_indexers: Vec::new(),
             upnp: true,
+            sync_devices: false,
+            device_name: None,
         }
     }
 }

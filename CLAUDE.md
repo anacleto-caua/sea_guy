@@ -53,7 +53,8 @@ crates/core (sea_core)   no Tauri dependency; reusable on Android/CLI/tests
                 DownloadView = DownloadInfo + lifetime totals + import status
   settings.rs   Settings (JSON in `settings` table, #[serde(default)] so new fields are safe)
   db.rs + migrations/   SQLite via sqlx, embedded migrations (0001 init, 0002 library, 0003 automation,
-                0004 extras/imdb/watchlist/transfer totals, 0005 subtitle check)
+                0004 extras/imdb/watchlist/transfer totals, 0005 subtitle check, 0006 episode duration,
+                0007 device sync bases + peer addresses)
   http.rs       shared reqwest client: per-bucket rate limit, SQLite response cache, cancellable
   parser/       release-name parser (regex heuristics)
   indexers/     nyaa (RSS), animetosho (JSON), public.rs (YTS, apibay, Knaben, BitSearch,
@@ -76,6 +77,12 @@ crates/core (sea_core)   no Tauri dependency; reusable on Android/CLI/tests
   subcheck.rs   per-file subtitle check (episodes.subs, re-read when file_path changes),
                 missing verdict, strict auto-fetch (hash match or IMDb-identified only)
   subs.rs       OpenSubtitles v1, moviehash, language mapping
+  sync.rs       device sync over around (`../around`, path dep): one entry per matched title
+                (key al:/tt:/tmdb:) with watchlist, saved releases, episode progress; a 5s loop
+                three-way merges pulled entries against `sync_base` and puts local changes.
+                Watched = OR, position = max, list/saved = latest change (union on conflict).
+                No files, downloads, follows or settings. DeviceSync lives in Core.devices
+                (Option; restarted when sync_devices/device_name change)
 crates/app      Tauri shell: lib.rs = commands + run(); main.rs = desktop launcher
   gen/android   generated Android project, committed; custom Kotlin in
                 java/dev/anacleto/seaguy: PlayerPlugin (FileProvider + ACTION_VIEW),
@@ -125,6 +132,7 @@ Fallback, "Torrents by name": `indexers::search(http, query, profile, scope, sou
 - OpenSubtitles and Torznab never tested against live services.
 - UPnP port forwarding not verified on the user's router.
 - Parser: a title ending in a number can be read as an episode.
+- Device sync: not tried on two real devices. Android needs a Wi-Fi MulticastLock (Kotlin) to hear beacons; until then pair by showing the code on the phone or typing the PC's address, and `sync_peers` remembers addresses. around's `follow` pulls before subscribing to events, so a change in that gap waits for the 30s re-pull in sync.rs (better fixed in around).
 
 # Project manager
 
