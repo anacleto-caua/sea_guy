@@ -15,6 +15,7 @@ A single-process media app (Rust core + Tauri 2 + Svelte 5): search torrent inde
 | T4 | Two-device test (two devices on loopback) + docs | done | manager |
 | T5 | Build the Android APK and install it on the user's phone | done | manager |
 | T6 | Mobile layout: keep out of status/gesture bars, finger-sized controls | doing | manager |
+| T7 | Release builds: desktop installers + signed Android APK, release on the phone | done | manager |
 
 ## Decisions
 
@@ -28,6 +29,7 @@ A single-process media app (Rust core + Tauri 2 + Svelte 5): search torrent inde
 | 2026-11-13 | One entry per title; loop + `sync_base` three-way merge instead of hooking every write | Watch later/progress are written from many places; a 5s diff catches all of them |
 | 2026-11-13 | Watch later and saved releases follow the latest change; union on conflict | Removals must sync, but a conflict never silently drops an entry |
 | 2026-11-13 | Android insets handled natively (MainActivity pads the webview) | The system WebView reports env(safe-area-inset-*) as 0 under edge-to-edge |
+| 2026-11-13 | Android release key in %USERPROFILE%\.android, never in the repo | Signing secret; same key needed for every future update |
 | 2026-11-13 | Only titles with an AniList/IMDb/TMDB id sync | Local row ids differ per device; unmatched folders have no shared key |
 
 ## Log
@@ -39,3 +41,4 @@ A single-process media app (Rust core + Tauri 2 + Svelte 5): search torrent inde
 - 2026-11-13: T5: debug APK (arm64) built with device sync; waiting for the phone to be connected to install.
 - 2026-11-13: T5 done: installed on the user's motorola edge 30 over wireless debugging (USB adb kept going offline); app starts, no crash in logcat. First run on a real device.
 - 2026-11-13: T6: MainActivity insets + phone CSS (44px targets, 22px checkboxes, 2-up library grid, stacked release rows); APK installed, waiting for the user to check on the phone.
+- 2026-11-13: T7 done: release MSI + NSIS setup + signed 41 MB APK (R8 keep rules for custom plugins); debug app uninstalled on the phone (user OK'd data loss), release installed and starts without errors.

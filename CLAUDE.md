@@ -36,7 +36,15 @@ npm run check                                  # svelte-check, must be 0 errors/
 npm run tauri dev                              # dev app
 npx tauri build                                # release exe + MSI/NSIS
 npx tauri android build --debug --apk --target aarch64
+npx tauri android build --apk --target aarch64   # release: signed, minified, ~40 MB
 ```
+
+Android release signing: `crates/app/gen/android/keystore.properties` (gitignored) points at
+`%USERPROFILE%\.android\sea_guy-release.jks`. Losing that keystore means the next release can't
+update the installed app (uninstall = data loss). Release and debug builds have different keys,
+so switching between them on a phone needs an uninstall. The phone installs over wireless
+debugging: `adb mdns services`, then `adb -s <adb-...-tls-connect service> install -r <apk>`.
+Custom Kotlin plugins are kept from R8 by rules in `gen/android/app/proguard-rules.pro`.
 
 Live tests worth knowing: `indexers live_search`, `public_indexers live_movie_search`, `library live_anilist_matches` / `live_scan` (needs `SEA_LIBRARY`), `torrent live_download` (Big Buck Bunny, CC-BY), `automation live_dry_run` (needs `SEA_FOLLOW`, searches only), `automation live_movie_dry_run` (needs `SEA_MOVIE="Title|Year"`, searches only), `subs live_search` (needs `SEA_OPENSUBTITLES_KEY`), `watchlist live_cinemeta_matches`, `probe live_probe` (needs `SEA_PROBE_FILE`, read-only). `torrent live_download` also checks `content_path`. Player tests drive real mpv with `av://lavfi:testsrc` and skip if mpv is missing.
 

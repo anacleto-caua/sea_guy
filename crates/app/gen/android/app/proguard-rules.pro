@@ -19,3 +19,11 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+# sea_guy: Rust registers these plugins by class name, and Tauri finds their
+# commands and argument classes by reflection; R8 must not rename or drop them.
+-keep @app.tauri.annotation.TauriPlugin class * { *; }
+-keep @app.tauri.annotation.InvokeArg class * { *; }
+-keepclassmembers class * {
+    @app.tauri.annotation.Command public *;
+}
+-keep class dev.anacleto.seaguy.DownloadService { *; }
