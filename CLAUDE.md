@@ -128,7 +128,7 @@ Fallback, "Torrents by name": `indexers::search(http, query, profile, scope, sou
 
 ## Open items
 
-- Android: not run on a real device yet; language prefs/progress not passed to external players.
+- Android: runs on the user's motorola edge 30 (installed via wireless debugging: `adb mdns services`, then `adb -s <service> install`; USB adb drops offline on big pushes). Language prefs/progress not passed to external players.
 - OpenSubtitles and Torznab never tested against live services.
 - UPnP port forwarding not verified on the user's router.
 - Parser: a title ending in a number can be read as an episode.

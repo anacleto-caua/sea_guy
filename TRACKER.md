@@ -13,7 +13,7 @@ A single-process media app (Rust core + Tauri 2 + Svelte 5): search torrent inde
 | T2 | Sync collections: watch later (+ saved magnets) and per-episode watched/position; merge rules | done | manager |
 | T3 | Settings → Devices: pair by 4-digit code, list/unpair/ban, sync status | done | manager |
 | T4 | Two-device test (two devices on loopback) + docs | done | manager |
-| T5 | Build the Android APK and install it on the user's phone | doing | manager |
+| T5 | Build the Android APK and install it on the user's phone | done | manager |
 
 ## Decisions
 
@@ -35,3 +35,4 @@ A single-process media app (Rust core + Tauri 2 + Svelte 5): search torrent inde
 - 2026-11-13: answers in; T1 split into T1–T4.
 - 2026-11-13: T1–T4 done in one go: sync.rs + migration 0007, Settings → Devices, 7 Tauri commands, tests/sync.rs (merge rules + two devices on loopback). Found around's follow race (pull before subscribe); worked around with a 30s re-pull. Freed 7.7 GB of incremental cache (disk was full).
 - 2026-11-13: T5: debug APK (arm64) built with device sync; waiting for the phone to be connected to install.
+- 2026-11-13: T5 done: installed on the user's motorola edge 30 over wireless debugging (USB adb kept going offline); app starts, no crash in logcat. First run on a real device.
