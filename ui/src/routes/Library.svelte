@@ -281,6 +281,10 @@
   @media (min-width: 2000px) {
     .grid { grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 26px; }
   }
+  /* Two posters across on a phone instead of one huge one. */
+  @media (max-width: 700px) {
+    .grid { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 14px; }
+  }
   .card { position: relative; min-width: 0; }
   .open { display: block; width: 100%; background: none; border: none; padding: 0; text-align: left; cursor: pointer; }
   .card:hover .poster { outline: 2px solid var(--accent); }

@@ -129,4 +129,13 @@
   .link { background: none; border: none; padding: 0; font-size: 12px; color: var(--muted); }
   .link:hover { color: var(--accent); }
   .err { color: var(--danger); font-size: 12px; cursor: help; }
+  /* Phones: title on top, then stats, then a row of buttons. */
+  @media (max-width: 700px) {
+    li { grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 12px; }
+    .title { white-space: normal; }
+    .stats { flex-direction: row; flex-wrap: wrap; gap: 4px 14px; }
+    .actions { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .later, .link { font-size: 14px; }
+    .link { padding: 0 8px; }
+  }
 </style>

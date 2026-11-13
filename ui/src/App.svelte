@@ -79,7 +79,7 @@
       border-top: 1px solid var(--border);
     }
     .brand { display: none; }
-    nav button { text-align: center; flex: 1; padding: 8px 4px; font-size: 14px; }
-    main { padding: 16px; }
+    nav button { text-align: center; flex: 1; min-height: 52px; padding: 6px 2px; font-size: 15px; }
+    main { padding: 16px 16px 24px; }
   }
 </style>

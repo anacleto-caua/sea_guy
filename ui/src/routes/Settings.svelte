@@ -288,4 +288,8 @@
   .small { font-size: 12px; margin: -4px 0 0; }
   .sources { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 16px; }
   .foot { margin-top: 32px; font-size: 12px; }
+  @media (max-width: 700px) {
+    .row, .sources { grid-template-columns: 1fr; }
+    .foot { word-break: break-all; }
+  }
 </style>
